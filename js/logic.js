@@ -10,6 +10,9 @@
   else root.SQLogic = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
+  /* 판(版) — index.html 의 ?v= · app.js 의 APP_VERSION 과 같아야 합니다(scripts/bump-version.mjs 로 함께 올림).
+     브라우저가 옛 logic.js 와 새 app.js 를 섞어 쓰면 app.js 가 이 값을 보고 계산을 멈춥니다. */
+  var VERSION = '2026-10-27.1';
 
   function str(v) { return v == null ? '' : String(v).trim(); }
   function uniq(a) { var s = {}, o = []; a.forEach(function (x) { if (!s[x]) { s[x] = 1; o.push(x); } }); return o; }
@@ -801,6 +804,7 @@
   function suppliersOf(records) { return uniq(records.map(function (r) { return r.supplier; }).filter(Boolean)).sort(); }
 
   return {
+    VERSION: VERSION,
     // 날짜
     parseDate: parseDate, toDateStr: toDateStr, addDays: addDays, daysBetween: daysBetween, mondayOf: mondayOf, monthOf: monthOf, monthAdd: monthAdd, weekInfo: weekInfo,
     // 읽기
