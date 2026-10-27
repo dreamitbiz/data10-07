@@ -88,8 +88,8 @@ test('같은 행은 한 번만 (발생일자+협력사+품번+문제점, 띄어�
 });
 
 console.log('불량유형 분류');
-test('기본 사전 = 수강생이 정한 불량유형 8종(순서 그대로)', () => {
-  assert.deepEqual(L.typeNames(TYPES), ['위치/치수', '간섭/정렬', '이종/누락', '용접불량', '누유/누수', '미조임', '성능이상', '기타']);
+test('기본 사전 = 수강생이 정한 불량유형 10종(8종 + 도장/외관불량 · 녹/발청, 기타는 맨 끝)', () => {
+  assert.deepEqual(L.typeNames(TYPES), ['위치/치수', '간섭/정렬', '이종/누락', '용접불량', '누유/누수', '미조임', '성능이상', '도장/외관불량', '녹/발청', '기타']);
   assert.ok(TYPES.every(t => t.actions.length >= 3 && t.keywords.length > 0));
 });
 test('키워드로 분류 · 맞은 키워드를 근거로 남김', () => {
@@ -103,12 +103,16 @@ test('키워드로 분류 · 맞은 키워드를 근거로 남김', () => {
   assert.equal(L.classify('피팅부 오일 샘', TYPES).type, '누유/누수');
   assert.equal(L.classify('호스 클램프 미조임', TYPES).type, '미조임');
   assert.equal(L.classify('밸브 작동 불량', TYPES).type, '성능이상');
-  assert.equal(L.classify('도장 흐름 발생', TYPES).type, '기타');
+  assert.equal(L.classify('도장 흐름 발생', TYPES).type, '도장/외관불량');
+  assert.equal(L.classify('표면 찍힘', TYPES).type, '도장/외관불량');
+  assert.equal(L.classify('보관 중 녹 발생', TYPES).type, '녹/발청');
+  assert.equal(L.classify('나사부 부식', TYPES).type, '녹/발청');
+  assert.equal(L.classify('이물 부착', TYPES).type, '기타');
 });
 test('여러 유형이 걸리면 긴 키워드 → 같으면 사전에서 위에 있는 유형', () => {
   assert.equal(L.classify('이종 볼트 혼용', TYPES).type, '이종/누락'); // 혼용·볼트 모두 2글자 → 위의 이종/누락
   assert.equal(L.classify('볼트 체결 토크 부족', TYPES).type, '미조임');
-  assert.equal(L.classify('도막 두께 부족', TYPES).type, '기타'); // 「도막 두께」(4글자)가 위치/치수의 「두께」를 이김
+  assert.equal(L.classify('도막 두께 부족', TYPES).type, '도장/외관불량'); // 「도막 두께」(4글자)가 위치/치수의 「두께」를 이김
   assert.equal(L.classify('Crack 발생', TYPES).type, '용접불량'); // 대소문자 무시
   const custom = [{ name: '외관', keywords: ['찍힘'] }, { name: '포장', keywords: ['포장 찍힘'] }];
   assert.equal(L.classify('포장 찍힘 발견', custom).type, '포장'); // 긴 키워드(띄어쓰기 빼고 4글자)가 이김
@@ -121,8 +125,10 @@ test('맞는 키워드가 없으면 미분류 · 직접 고른 유형이 먼저 
   assert.equal(L.findTypeName('위치·치수', TYPES), '위치/치수');
   assert.equal(L.findTypeName('누유 / 누수', TYPES), '누유/누수');
   assert.equal(L.findTypeName('용접 불량', TYPES), '용접불량');
-  assert.equal(L.findTypeName('도장', TYPES), '');
-  assert.equal(L.typeOf({ problem: '도장 흐름', typeIn: '모르는 코드' }, TYPES).type, '기타'); // 맞는 이름이 없으면 키워드로
+  assert.equal(L.findTypeName('도장/외관 불량', TYPES), '도장/외관불량');
+  assert.equal(L.findTypeName('녹·발청', TYPES), '녹/발청');
+  assert.equal(L.findTypeName('모르는 코드', TYPES), '');
+  assert.equal(L.typeOf({ problem: '도장 흐름', typeIn: '모르는 코드' }, TYPES).type, '도장/외관불량'); // 맞는 이름이 없으면 키워드로
 });
 test('설정 화면 글 ↔ 대책 목록 · 키워드 쉼표 나누기', () => {
   const a = L.parseActionLines('원인 조사 | 협력사 | 0 | 2\n\n검사 강화 | | x | 0\n유효성 확인', '부품품질팀');
@@ -150,71 +156,86 @@ test('월별 추이는 빈 달도 0 으로 채움 · 기간 거르기', () => {
   assert.deepEqual(an.months.map(m => m.count), [1, 0, 0, 1]);
   assert.equal(L.analyze(rows, { from: '2026-02-01' }, {}).total, 1);
 });
-test('심어 둔 신호 — 협력사 C 용접불량 증가 추세(1위) · 반복 품번 TP-3301', () => {
+test('개선 필요 ① 불량유형 WORST 1·2·3 — 협력사마다 건수 순, 미분류 제외', () => {
   const an = L.analyze(ALL, { supplier: '협력사 C' }, {});
-  const i = an.issues[0];
-  assert.equal(i.type, '용접불량');
-  assert.ok(i.flags.trend, '증가 추세');
-  assert.ok(i.recent >= 7 && i.recent >= i.prev * 1.5, '최근 ' + i.recent + ' / 직전 ' + i.prev);
-  assert.ok(i.repeatParts.some(p => p.partNo === 'TP-3301'));
+  const w = an.issues.filter(i => i.kind === 'worst').sort((a, b) => a.rank - b.rank);
+  assert.deepEqual(w.map(i => i.label + ' ' + i.type), ['WORST 1 용접불량', 'WORST 2 위치/치수', 'WORST 3 간섭/정렬']);
+  assert.ok(w[0].count >= w[1].count && w[1].count >= w[2].count);
+  // 전체로 보면 협력사마다 따로 순위(협력사 6곳 × 최대 3)
+  const all = L.analyze(ALL, {}, {});
+  assert.equal(all.worst.length, 17); // F 는 분류된 유형이 2개뿐
+  assert.ok(all.worst.every(i => i.type !== L.UNCLASSIFIED));
 });
-test('심어 둔 신호 — 협력사 A 이종/누락·TP-1102, 협력사 D 위치/치수·TP-4405', () => {
-  const a = L.analyze(ALL, { supplier: '협력사 A' }, {}).issues.find(x => x.type === '이종/누락');
-  assert.ok(a && a.flags.repeat && a.repeatParts[0].partNo === 'TP-1102');
-  const d = L.analyze(ALL, { supplier: '협력사 D' }, {}).issues.find(x => x.type === '위치/치수');
-  assert.ok(d && d.flags.repeat && d.repeatParts.some(p => p.partNo === 'TP-4405'));
+test('개선 필요 ② 동일품번 2건 이상 — 유형이 달라도 셈 · 심어 둔 TP-3301·TP-1102·TP-4405', () => {
+  const c = L.analyze(ALL, { supplier: '협력사 C' }, {}).issues.find(i => i.kind === 'part' && i.partNo === 'TP-3301');
+  assert.ok(c && c.count >= 6 && c.types.includes('용접불량'));
+  assert.ok(L.analyze(ALL, { supplier: '협력사 A' }, {}).issues.some(i => i.kind === 'part' && i.partNo === 'TP-1102'));
+  assert.ok(L.analyze(ALL, { supplier: '협력사 D' }, {}).issues.some(i => i.kind === 'part' && i.partNo === 'TP-4405'));
 });
-test('협력사 F 는 건수가 적어 규칙에 걸리지 않음', () => {
-  assert.equal(L.analyze(ALL, { supplier: '협력사 F' }, {}).issues.length, 0);
-});
-test('규칙 경계 — 반복 기준 딱 맞으면 걸리고 하나 모자라면 안 걸림 · 미분류는 항목에서 뺌', () => {
-  const mk = (n, problem) => Array.from({ length: n }, (_, i) => ({ date: '2026-0' + (1 + i % 3) + '-1' + i, supplier: 'S', partNo: 'P' + i, problem }));
-  const rules = { repeatMin: 3, partRepeatMin: 2, trendMonths: 3, trendRate: 50, trendMin: 9 };
-  assert.equal(L.analyze(L.enrich(mk(3, '찍힘'), TYPES), {}, rules).issues.length, 1);
-  assert.equal(L.analyze(L.enrich(mk(2, '찍힘'), TYPES), {}, rules).issues.length, 0);
-  assert.equal(L.analyze(L.enrich(mk(5, '성적서 누락 안내'), TYPES.filter(t => t.name !== '이종/누락')), {}, rules).issues.length, 0);
-});
-test('증가 추세 — 직전 3개월보다 50% 이상 늘고 최근 3건 이상', () => {
-  const r = (d) => ({ date: d, supplier: 'S', partNo: 'P' + d, problem: '도장 박리' });
-  const base = ['2026-04-03', '2026-05-03'].map(r);
-  const rules = { repeatMin: 99, partRepeatMin: 2, trendMonths: 3, trendRate: 50, trendMin: 3 };
-  const up = L.analyze(L.enrich(base.concat(['2026-07-01', '2026-08-01', '2026-09-01'].map(r)), TYPES), {}, rules);
-  assert.equal(up.issues.length, 1); // 3건 ≥ 2 × 1.5
-  const flat = L.analyze(L.enrich(base.concat(['2026-07-01', '2026-08-01'].map(r)), TYPES), {}, rules);
-  assert.equal(flat.issues.length, 0); // 2건 < 3건(최소)
-  assert.equal(L.cleanRules({ repeatMin: -1, trendMonths: 99 }).repeatMin, 5);
+test('1건이어도 WORST 에 들어감(협력사 F 3건) · 규칙 경계', () => {
+  const f = L.analyze(ALL, { supplier: '협력사 F' }, {}).issues;
+  assert.deepEqual(f.map(i => i.label), ['WORST 1', 'WORST 2']);
+  const mk = (list) => list.map((x, i) => ({ date: '2026-0' + (1 + i % 3) + '-1' + i, supplier: 'S', partNo: x[1], problem: x[0] }));
+  const recs = L.enrich(mk([['찍힘', 'P1'], ['찍힘', 'P2'], ['와셔 누락', 'P3'], ['오일 샘', 'P4'], ['볼트 풀림', 'P3'], ['성적서 문의', 'P5']]), TYPES);
+  const an = L.analyze(recs, {}, {});
+  // 2건 → 1건끼리는 최근 발생일 순: 이종/누락(03-12) · 미조임(02-14) · 누유/누수(01-13). 사전 순서(이종·누유·미조임)와 일부러 다르게
+  assert.deepEqual(an.issues.filter(i => i.kind === 'worst').map(i => i.type), ['도장/외관불량', '이종/누락', '미조임']);
+  assert.deepEqual(an.issues.filter(i => i.kind === 'part').map(i => i.partNo), ['P3']); // 같은 품번 2건(유형이 달라도)
+  assert.equal(L.analyze(recs, {}, { worstN: 1, partRepeatMin: 3 }).issues.length, 1);
+  assert.deepEqual(L.cleanRules({ worstN: 0, partRepeatMin: 1 }), { worstN: 3, partRepeatMin: 2 });
 });
 
 console.log('Master Plan 초안·간트');
-test('초안 — 개선 필요 유형마다 사전의 기본 대책 · 유형마다 1주씩 늦춰 시작', () => {
+test('초안 — WORST 1·2·3 유형마다 기본 대책(1주씩 늦춤) + 동일품번마다 재발 방지 한 줄', () => {
   const an = L.analyze(ALL, { supplier: '협력사 C' }, {});
   const rows = L.buildDraft(an, TYPES, { supplier: '협력사 C', baseDate: '2026-10-26', newId });
-  const types = [...new Set(rows.map(r => r.type))];
-  assert.deepEqual(types, an.issues.slice(0, 3).map(i => i.type));
-  const crack = rows.filter(r => r.type === '용접불량');
+  const tpl = rows.filter(r => !r.action.startsWith('동일품번'));
+  assert.deepEqual([...new Set(tpl.map(r => r.type))], ['용접불량', '위치/치수', '간섭/정렬']);
+  const crack = rows.filter(r => r.type === '용접불량' && !r.action.startsWith('동일품번'));
   assert.equal(crack.length, TYPES.find(t => t.name === '용접불량').actions.length);
-  const k = types.indexOf('용접불량');
-  assert.equal(crack[0].planStart, L.addDays('2026-10-26', 7 * k));
+  assert.equal(crack[0].planStart, '2026-10-26');
   assert.equal(crack[0].planEnd, L.addDays(crack[0].planStart, 13)); // 2주
-  assert.ok(rows.every(r => r.status === 'open' && r.source === 'template' && r.supplier === '협력사 C'));
-  assert.ok(crack[0].note.includes('증가 추세'));
+  assert.equal(rows.find(r => r.type === '위치/치수').planStart, '2026-11-02'); // 둘째 유형은 1주 뒤
+  const parts = rows.filter(r => r.action.startsWith('동일품번'));
+  assert.equal(parts.length, an.issues.filter(i => i.kind === 'part').length);
+  assert.ok(parts[0].action.includes('TP-3301'));
+  assert.equal(parts[0].type, '용접불량'); // 품번의 대표 유형 = 가장 많이 나온 유형
+  assert.ok(rows.every(r => r.status === 'open' && r.source === 'template' && r.supplier === '협력사 C' && r.note === '')); // 근거 글은 비고에 넣지 않음
+  assert.ok(rows.every(r => L.DEFAULT_DEPTS.includes(r.dept)), '담당부서는 협력사 내부 부서 5종');
 });
-test('규칙에 걸린 항목이 없으면 건수 상위 유형으로 초안', () => {
-  const an = L.analyze(ALL, { supplier: '협력사 F' }, {});
-  const rows = L.buildDraft(an, TYPES, { supplier: '협력사 F', baseDate: '2026-10-26', newId });
-  assert.ok(rows.length > 0);
-  assert.ok(rows[0].note.includes('규칙 기준 미만'));
-  assert.ok(rows.every(r => r.type !== L.UNCLASSIFIED));
+test('담당부서 기본 = 품질 · 생산기술 · 영업 · 설계 · 구매 (기본 대책에 모두 쓰임)', () => {
+  assert.deepEqual(L.DEFAULT_DEPTS, ['품질', '생산기술', '영업', '설계', '구매']);
+  const used = new Set(TYPES.flatMap(t => t.actions.map(a => a.dept)));
+  assert.deepEqual([...used].sort(), [...L.DEFAULT_DEPTS].sort());
 });
-test('추진 집계 — 완료/미완료/보류 · 계획일 지난 미완료 · 추진 기간 일수', () => {
+test('진행상태 — 완료 · 보류 · 지연(마감 지남) · 진행 중(시작~마감 사이, 경계 포함) · 예정', () => {
+  const r = (o) => Object.assign({ status: 'open', planStart: '2026-11-02', planEnd: '2026-11-15', actStart: '' }, o);
+  const T0 = '2026-11-10';
+  assert.equal(L.phaseOf(r({ status: 'done' }), T0), 'done');
+  assert.equal(L.phaseOf(r({ status: 'hold', planEnd: '2026-11-01' }), T0), 'hold');
+  assert.equal(L.phaseOf(r({ planEnd: '2026-11-09' }), T0), 'late');
+  assert.equal(L.phaseOf(r({}), T0), 'doing');
+  assert.equal(L.phaseOf(r({}), '2026-11-02'), 'doing'); // 시작일 당일
+  assert.equal(L.phaseOf(r({}), '2026-11-15'), 'doing'); // 마감일 당일
+  assert.equal(L.phaseOf(r({}), '2026-11-16'), 'late');  // 마감 다음 날
+  assert.equal(L.phaseOf(r({}), '2026-11-01'), 'planned');
+  assert.equal(L.phaseOf(r({ actStart: '2026-10-30' }), '2026-11-01'), 'doing'); // 먼저 시작했으면 진행 중
+  assert.equal(L.phaseOf(r({ planStart: '', planEnd: '' }), T0), 'planned');
+  assert.deepEqual(Object.values(L.PHASE), ['완료', '진행 중', '지연', '예정', '보류']);
+});
+test('추진 집계 — 전체 · 진행 중 · 완료 · 지연 · 예정 · 보류 · 추진 기간 일수', () => {
   const rows = [
     { status: 'done', planStart: '2026-10-26', planEnd: '2026-11-08' },
     { status: 'open', planStart: '2026-11-02', planEnd: '2026-11-15' },
     { status: 'hold', planStart: '2026-11-09', planEnd: '2026-12-20' },
-    { status: 'open', planStart: '2026-11-30', planEnd: '2026-12-13' }
+    { status: 'open', planStart: '2026-11-30', planEnd: '2026-12-13' },
+    { status: 'open', planStart: '2026-11-16', planEnd: '2026-11-29' }
   ];
   const s = L.planStats(rows, '2026-11-20');
-  assert.deepEqual([s.total, s.done, s.open, s.hold, s.overdue, s.days, s.rate], [4, 1, 2, 1, 1, 56, 25]);
+  assert.deepEqual([s.total, s.done, s.doing, s.late, s.planned, s.hold, s.overdue, s.days, s.rate], [5, 1, 1, 1, 1, 1, 1, 56, 20]);
+  assert.equal(L.progressOf({ status: 'done', progress: '' }), 100);
+  assert.equal(L.cleanProgress('60%'), 60); assert.equal(L.cleanProgress(0.6), 60); assert.equal(L.cleanProgress(1), 1); // 엑셀 백분율 칸(0.6 = 60%)
+  assert.equal(L.cleanProgress('많이'), null); assert.equal(L.cleanProgress(150), 100);
 });
 test('간트 주 칸 — 월요일부터 · 위 줄은 달 · 칸 걸침', () => {
   const rows = [{ planStart: '2026-10-28', planEnd: '2026-11-10' }];
@@ -272,6 +293,11 @@ test('프롬프트 — 협력사·품번이 남지 않음(문제점 글 속 품�
   assert.ok(info.prompt.includes('협력사: 업체3'));
   assert.ok(info.prompt.includes('공정불량 ' + an.total + '건'));
   assert.ok(info.prompt.includes('| 불량유형 | 개선대책 | 담당부서 |'));
+  assert.ok(info.prompt.includes('WORST 1 용접불량') && info.prompt.includes('동일품번 2건 이상'));
+  assert.ok(info.prompt.includes('담당부서(협력사 내부 부서) 목록: 품질, 생산기술, 영업, 설계, 구매'));
+  const short = L.buildAiPromptInfo({ supplier: '협력사 C', an, rows, types: TYPES, depts: L.DEFAULT_DEPTS, baseDate: '2026-10-26', aliases: AL, compact: true });
+  assert.ok(short.prompt.length < info.prompt.length && !short.prompt.includes('지금 초안'), '짧게: ' + short.prompt.length + ' < ' + info.prompt.length);
+  assert.deepEqual(L.AI_TARGETS.map(t => t.id), ['copilot', 'chatgpt', 'claude', 'gemini']);
   const open = L.buildAiPromptInfo({ supplier: '협력사 C', an, rows, types: TYPES, baseDate: '2026-10-26', aliases: null });
   assert.ok(open.prompt.includes('협력사 C') && open.prompt.includes('TP-3301'));
   assert.ok(L.maskText('TP-3301 재발, TP-33011 은 다른 품번', AL).startsWith(AL.parts['TP-3301'] + ' 재발, TP-33011'));
@@ -283,8 +309,8 @@ test('AI 답 읽기 — 요약·표·확인 필요 · 별칭 되돌림 · 유형
     '',
     '| 불량유형 | 개선대책 | 담당부서 | 시작(기준일부터 몇 주 뒤) | 기간(주) |',
     '|:---|---|---|---|---|',
-    '| 용접 불량 | ' + P3301 + ' 용접 예열 온도 기록 시작 | 협력사 | 0 | 2주 |',
-    '| 위치·치수 | PT 검사<br>샘플링 2배 | 부품품질팀 | 1주 | 4 |',
+    '| 용접 불량 | ' + P3301 + ' 용접 예열 온도 기록 시작 | 생산기술팀 | 0 | 2주 |',
+    '| 위치·치수 | PT 검사<br>샘플링 2배 | 품질 | 1주 | 4 |',
     '| 새 유형 | 기타 대책 | | | |',
     '| 잘린 줄 |',
     '확인 필요:',
@@ -302,12 +328,13 @@ test('AI 답 읽기 — 요약·표·확인 필요 · 별칭 되돌림 · 유형
   assert.equal(p.rows[1].action, 'PT 검사 샘플링 2배');
   assert.equal(p.rows[1].planStart, '2026-11-02');
   assert.equal(p.rows[2].type, '새 유형');
-  assert.equal(p.rows[2].dept, '부품품질팀');
+  assert.equal(p.rows[2].dept, '품질');
+  assert.equal(p.rows[0].dept, '생산기술'); // 「생산기술팀」 → 목록의 이름
   assert.ok(p.rows.every(r => r.source === 'ai' && r.supplier === '협력사 C'));
   assert.deepEqual(p.checks, ['예열 설비가 있는지', '품목 3개 공정 순서']); // 「품목 3개」는 별칭이 아님
 });
 test('엑셀에서 복사한 탭 구분 줄도 읽음', () => {
-  const p = L.parseAiPlan('기타\t도막 측정 추가\t부품품질팀\t2\t3', { types: TYPES, aliases: {}, supplier: 'S', baseDate: '2026-10-26', newId });
+  const p = L.parseAiPlan('기타\t도막 측정 추가\t품질\t2\t3', { types: TYPES, aliases: {}, supplier: 'S', baseDate: '2026-10-26', newId });
   assert.equal(p.rows.length, 1);
   assert.equal(p.rows[0].planStart, '2026-11-09');
   assert.equal(p.rows[0].planEnd, '2026-11-29');
@@ -321,7 +348,7 @@ test('AI 연결 — 키 없이 보내면 인증 머리글 없음 · https 페이
 });
 
 console.log('보고서·저장');
-const SHEETS = ['요약', '불량 목록', '유형별·협력사별 집계', 'Master Plan', '간트 일정', '확정 이력'];
+const SHEETS = ['불량목록', 'MASTER PLAN'];
 function reportFixture() {
   const an = L.analyze(ALL, { supplier: '협력사 C' }, {});
   const rows = L.buildDraft(an, TYPES, { supplier: '협력사 C', baseDate: '2026-10-26', newId });
@@ -329,71 +356,144 @@ function reportFixture() {
   rows[1].status = 'hold';
   const plan = { baseDate: '2026-10-26', from: '', to: '', rows, confirmed: [] };
   L.confirmPlan(plan, '2026-10-20T11:00:00');
-  return { an, rows, book: L.reportBook({ suppliers: ['협력사 C'], records: ALL, plans: { '협력사 C': plan }, rules: {}, today: '2026-10-20', types: TYPES }) };
+  const plans = { '협력사 C': plan };
+  return { an, rows, plan, plans, book: L.reportBook({ suppliers: ['협력사 C'], records: ALL, plans, rules: {}, today: '2026-11-05', types: TYPES }) };
 }
-test('보고서 6시트 — 화면과 같은 표: 불량 목록 · 유형별·협력사별 집계 · Master Plan · 간트(○ 계획 · ● 실적)', () => {
+const H = 4; // MASTER PLAN 시트의 머리 줄(0부터)
+test('Excel 추출은 「불량목록」·「MASTER PLAN」 두 시트 · 개선근거 칸 없음 · 숨긴 ID·기준 칸', () => {
   const { an, rows, book } = reportFixture();
   const sh = book.sheets;
   assert.deepEqual(Object.keys(sh), SHEETS);
-  assert.deepEqual(sh['불량 목록'][0], ['No', '발생일자', '협력사', '품번', '품명', '불량유형', '내용', '수량', '조치', '분류 근거']);
-  assert.equal(sh['불량 목록'].length, an.total + 1);
-  const ag = sh['유형별·협력사별 집계'];
-  const cross = ag.findIndex(r => r[0] === '협력사' && r[1] === '위치/치수');
-  assert.deepEqual(ag[cross].slice(1, 9), L.typeNames(TYPES)); // 교차표 머리 = 8종 순서
-  assert.equal(ag[cross + 1][ag[cross].length - 1], an.total);
-  assert.ok(ag.some(r => r[0] === '합계' && r[1] === an.total));
-  const mp = sh['Master Plan'];
-  assert.equal(mp.length, rows.length + 1);
-  assert.equal(mp[1][10], '완료'); assert.equal(mp[2][10], '보류');
-  const g = sh['간트 일정'];
-  assert.equal(g[0][5], '2026년 10월'); assert.equal(g[1][5], '5주');
-  assert.equal(g[2][5], '●');             // 첫 활동 실적
-  const k = book.weeks.findIndex(w => w.start <= rows[1].planStart && rows[1].planStart <= w.end);
-  assert.ok(k > 0);
-  assert.equal(g[3][5 + k - 1], '');      // 둘째 활동은 계획 시작 주부터
-  assert.equal(g[3][5 + k], '○');
-  assert.deepEqual(sh['확정 이력'][1], ['협력사 C', 'v1', '2026-10-20 11:00', rows.length]);
-  // 서식 표시: 상태 칸·간트 칸 색
-  assert.ok(book.meta['간트 일정'].cells.some(c => c.r === 2 && c.c === 5 && c.style === 'done'));
-  assert.ok(book.meta['간트 일정'].cells.some(c => c.r === 3 && c.c === 5 + k && c.style === 'plan'));
-  assert.ok(book.meta['Master Plan'].cells.some(c => c.r === 2 && c.c === 10 && c.style === 'hold'));
+  assert.deepEqual(sh['불량목록'][0], ['No', '발생일자', '협력사', '품번', '품명', '불량유형', '내용', '수량', '조치']);
+  assert.equal(sh['불량목록'].length, an.total + 1);
+  const mp = sh['MASTER PLAN'];
+  assert.deepEqual(mp[H], ['ID', 'No', '협력사', '불량유형', '개선대책', '담당부서', '담당자', '개선 시작(계획)', '개선 마감(계획)', '실적 시작', '실적 완료', '진행률(%)', '진행상태', '비고', '기준(지우지 마세요)']);
+  assert.ok(!mp[H].some(h => /근거/.test(h)));
+  assert.equal(mp.length, H + 1 + rows.length);
+  assert.equal(mp[H + 1][0], rows[0].id);
+  assert.equal(mp[H + 1][12], '완료'); assert.equal(mp[H + 1][11], 100);
+  assert.equal(mp[H + 2][12], '보류');
+  assert.ok(mp.slice(H + 1).some(r => r[12] === '진행 중') && mp.slice(H + 1).some(r => r[12] === '예정'));
+  assert.deepEqual(JSON.parse(mp[H + 1][14]).status, 'done');
+  assert.ok(mp[1][0].includes('진행 중') && mp[1][0].includes('지연'));
+  const m = book.meta['MASTER PLAN'];
+  assert.deepEqual(m.hidden, [0, 14]);
+  assert.ok(m.cells.some(c => c.r === H + 1 && c.c === 12 && c.style === 'done'));
+  assert.ok(m.cells.some(c => c.r === H && c.c === 4 && c.style === 'edit'));
+  assert.equal(m.lists[0].items.join(','), '완료,진행 중,예정,지연,보류');
 });
-test('Master Plan 이 없는 협력사도 불량 목록·집계는 나옴', () => {
+test('Master Plan 이 없는 협력사도 불량목록은 나옴', () => {
   const sh = L.reportSheets({ suppliers: ['협력사 A', '협력사 B'], records: ALL, plans: {}, rules: {}, today: '2026-10-20', types: TYPES });
-  assert.equal(sh['불량 목록'].length, ALL.filter(r => r.supplier === '협력사 A' || r.supplier === '협력사 B').length + 1);
-  assert.equal(sh['Master Plan'][1][1], '(아직 Master Plan 이 없습니다)');
-  assert.ok(sh['요약'].some(r => r[0] === '협력사 B' && r[10] === 'Master Plan 없음'));
+  assert.equal(sh['불량목록'].length, ALL.filter(r => r.supplier === '협력사 A' || r.supplier === '협력사 B').length + 1);
+  assert.equal(sh['MASTER PLAN'].length, H + 1);
 });
-test('Excel 쓰기 — 머리글 굵게·상태 색·날짜는 엑셀 날짜(yyyy-mm-dd)·틀 고정 · 다시 읽으면 값 그대로', () => {
+test('Excel 쓰기 — 머리글 굵게·상태 색·날짜는 엑셀 날짜·틀 고정·숨긴 열·고르기 목록 · 다시 읽으면 값 그대로', () => {
   const { book } = reportFixture();
   const u8 = XO.build(XLSX, book.sheets, book.meta);
   const wb = XLSX.read(u8, { type: 'array', cellStyles: true });
   assert.deepEqual(wb.SheetNames, SHEETS);
-  const list = wb.Sheets['불량 목록'];
+  const list = wb.Sheets['불량목록'];
   assert.equal(list.B2.t, 'n'); assert.equal(list.B2.z, 'yyyy-mm-dd');
-  assert.equal(list.B2.w, book.sheets['불량 목록'][1][1]);
+  assert.equal(list.B2.w, book.sheets['불량목록'][1][1]);
   const z = XLSX.CFB.read(u8, { type: 'array' });
   const xml = p => Buffer.from(z.FileIndex[z.FullPaths.indexOf('Root Entry/' + p)].content).toString('utf8');
   const styles = xml('xl/styles.xml');
   assert.ok(/<font><b\/>/.test(styles), '굵은 글꼴');
-  assert.ok(styles.includes('FF1F9D55') && styles.includes('FF8E44AD'), '완료 녹색·보류 보라');
+  assert.ok(styles.includes('FF1F9D55') && styles.includes('FF1F5FA8') && styles.includes('FFC0392B'), '완료 녹색·진행 중 파랑·지연 빨강');
+  const s1 = xml('xl/worksheets/sheet1.xml');
+  assert.ok(/<c r="A1" s="(\d+)"/.test(s1), '불량목록 머리글에 서식');
   const s2 = xml('xl/worksheets/sheet2.xml');
-  const headId = (/<c r="A1" s="(\d+)"/.exec(s2) || [])[1];
-  assert.ok(headId && +headId >= 2, '불량 목록 머리글에 서식');
-  assert.ok(s2.includes('state="frozen"'), '틀 고정');
-  assert.ok(s2.includes('<autoFilter'), '거르기');
-  const g = xml('xl/worksheets/sheet5.xml');
-  assert.ok(/<c r="F3" s="\d+"/.test(g), '간트 실적 칸 색');
-  const back = XLSX.utils.sheet_to_json(wb.Sheets['Master Plan'], { header: 1, raw: false });
-  assert.equal(back[1][10], '완료');
-  assert.equal(back[1][6], book.sheets['Master Plan'][1][6]); // 계획 시작일 글자 그대로
+  assert.ok(s2.includes('state="frozen"') && s2.includes('<autoFilter'), '틀 고정·거르기');
+  assert.ok(/<col min="1" max="1"[^>]*hidden="(true|1)"/.test(s2) && /<col min="15" max="15"[^>]*hidden="(true|1)"/.test(s2), 'ID·기준 칸 숨김');
+  assert.ok(/<dataValidations count="2">.*진행 중/.test(s2), '진행상태 고르기 목록');
+  assert.ok(new RegExp('<c r="M' + (H + 2) + '" s="\\d+"').test(s2), '진행상태 칸 색');
+  const back = XLSX.utils.sheet_to_json(wb.Sheets['MASTER PLAN'], { header: 1, raw: false });
+  assert.equal(back[H + 1][12], '완료');
+  assert.equal(back[H + 1][7], book.sheets['MASTER PLAN'][H + 1][7]); // 계획 시작일 글자 그대로
+});
+
+console.log('진행사항 업로드(협력사 회신)');
+function roundTrip(book, edit) {
+  const u8 = XO.build(XLSX, book.sheets, book.meta);
+  const wb = XLSX.read(u8, { type: 'array' });
+  const aoa = XLSX.utils.sheet_to_json(wb.Sheets['MASTER PLAN'], { header: 1, raw: true, defval: null });
+  if (edit) edit(aoa);
+  return L.parseProgressSheet(aoa, TYPES);
+}
+test('회신 읽기 — 바뀐 칸만 · 같은 값은 그대로 · 새 줄 · 모르는 ID · 잘못된 값 · 같은 ID 두 번', () => {
+  const { rows, plans, book } = reportFixture();
+  const parsed = roundTrip(book, aoa => {
+    aoa[H + 3][6] = '김품질 대리';             // 담당자
+    aoa[H + 3][9] = '2026-11-02'; aoa[H + 3][11] = '40%'; aoa[H + 3][12] = '진행 중';
+    aoa[H + 4][12] = '완료'; aoa[H + 4][10] = 46335; aoa[H + 4][9] = '2026.11.01'; // 엑셀 날짜 일련번호(2026-11-09)
+    aoa[H + 5][7] = '날짜 아님';
+    aoa.push([null, null, '협력사 C', '용접 불량', '용접 지그 교체', '생산기술', '박생기', '2026-11-16', '2026-11-29', null, null, null, '예정', '협력사 추가']);
+    aoa.push(['pzzz-none', null, '협력사 C', '기타', '지운 활동', '품질']);
+    aoa.push([rows[6].id, null, '협력사 C', rows[6].type, rows[6].action]);
+  });
+  assert.equal(parsed.ok, true); assert.equal(parsed.hasId, true); assert.equal(parsed.hasBase, true);
+  const d = L.diffProgress(plans, parsed, { types: TYPES, knownSuppliers: ['협력사 C'] });
+  const at = l => d.items.find(i => i.line === l);
+  const ch = at(H + 4);
+  assert.equal(ch.kind, 'changed');
+  assert.deepEqual(ch.changes.map(c => c.k), ['owner', 'actStart', 'progress']); // 진행 중 = 미완료 그대로라 상태는 바뀜 없음
+  assert.equal(at(H + 5).kind, 'changed');
+  assert.deepEqual(at(H + 5).changes.map(c => c.k + '=' + c.to), ['actStart=2026-11-01', 'actEnd=2026-11-09', 'status=done']);
+  assert.equal(at(H + 6).kind, 'invalid'); assert.ok(at(H + 6).reasons[0].includes('날짜'));
+  const nw = d.items.find(i => i.kind === 'new');
+  assert.ok(nw && nw.vals.type === '용접불량' && nw.vals.planStart === '2026-11-16');
+  assert.equal(d.items.find(i => i.id === 'pzzz-none').kind, 'unknown');
+  assert.equal(d.items.filter(i => i.id === rows[6].id).map(i => i.kind).join(','), 'same,invalid'); // 두 번째는 같은 ID
+  assert.equal(d.counts.same, rows.length - 3 - 1 + 1);
+});
+test('회신 반영 — 바뀐 칸만 바꾸고 새 줄 더함 · 같은 파일을 다시 올리면 바뀐 것 없음(멱등)', () => {
+  const { rows, plans, book } = reportFixture();
+  const edit = aoa => {
+    aoa[H + 3][6] = '김품질 대리'; aoa[H + 3][11] = 40;
+    aoa.push([null, null, '협력사 C', '용접불량', '용접 지그 교체', '생산기술', '', '2026-11-16', '2026-11-29']);
+  };
+  const parsed = roundTrip(book, edit);
+  const d = L.diffProgress(plans, parsed, { types: TYPES, knownSuppliers: ['협력사 C'] });
+  const n0 = plans['협력사 C'].rows.length;
+  const res = L.applyProgress(plans, d, { at: '2026-11-05T10:00:00', newId });
+  assert.deepEqual([res.changed, res.added, res.fields], [1, 1, 2]);
+  assert.equal(rows[2].owner, '김품질 대리'); assert.equal(rows[2].progress, 40); assert.equal(rows[2].replyAt, '2026-11-05T10:00:00');
+  assert.equal(plans['협력사 C'].rows.length, n0 + 1);
+  assert.equal(plans['협력사 C'].rows[n0].source, 'reply');
+  const again = L.diffProgress(plans, roundTrip(book, edit), { types: TYPES, knownSuppliers: ['협력사 C'] });
+  assert.equal(again.counts.changed + again.counts.new, 0, JSON.stringify(again.counts));
+  assert.equal(L.applyProgress(plans, again, { at: 'x', newId }).changed, 0);
+  assert.equal(plans['협력사 C'].rows.length, n0 + 1);
+});
+test('회신 충돌 — 내보낸 뒤 이 도구에서도 고친 칸: 협력사가 안 고쳤으면 도구 값 유지, 둘 다 고쳤으면 충돌(고르면 파일 값)', () => {
+  const { rows, plans, book } = reportFixture();
+  rows[2].owner = '도구에서 바꿈'; rows[3].note = '도구 메모';
+  const parsed = roundTrip(book, aoa => { aoa[H + 4][13] = '협력사 메모'; });
+  const d = L.diffProgress(plans, parsed, { types: TYPES });
+  assert.equal(d.items.find(i => i.line === H + 4).kind, 'same');        // owner: 파일 = 기준 → 도구 값 유지
+  const c = d.items.find(i => i.line === H + 5);
+  assert.equal(c.kind, 'changed'); assert.equal(c.changes.length, 0); assert.equal(c.conflicts[0].k, 'note');
+  L.applyProgress(plans, d, { at: 't1', newId });
+  assert.equal(rows[3].note, '도구 메모');                                // 고르지 않으면 지금 값
+  const d2 = L.diffProgress(plans, parsed, { types: TYPES });
+  L.applyProgress(plans, d2, { at: 't2', newId, take: { [H + 5]: { note: true } } });
+  assert.equal(rows[3].note, '협력사 메모');
+  assert.equal(rows[2].owner, '도구에서 바꿈');
+});
+test('회신 — 완료인데 실적 완료일이 없으면 반영하지 않고 이유를 보임 · 머리 줄 없는 파일은 안내', () => {
+  const { plans, book } = reportFixture();
+  const d = L.diffProgress(plans, roundTrip(book, aoa => { aoa[H + 3][12] = '완료'; }), { types: TYPES });
+  const it = d.items.find(i => i.line === H + 4);
+  assert.equal(it.kind, 'invalid'); assert.ok(it.reasons.some(r => r.includes('실적 완료일')));
+  assert.equal(L.parseProgressSheet([['아무 표'], ['a', 'b']], TYPES).ok, false);
+  assert.equal(L.fingerprint(new Uint8Array([1, 2, 3])), L.fingerprint(new Uint8Array([1, 2, 3])));
 });
 test('저장 형식 — 깨진 값은 버리고 기본값 · 사용자 사전·계획 유지', () => {
-  assert.equal(L.restoreDb(null).types.length, 8);
+  assert.equal(L.restoreDb(null).types.length, 10);
   const db = L.restoreDb({
     records: [{ date: '2026.10.05', supplier: 'S', partNo: 'P', problem: '찍힘', typeManual: '기타', action: '재작업', typeIn: '외관' }, null, 3],
     types: [{ name: '내 유형', keywords: ['가', '가', ''], actions: [{ text: '대책', weeks: 0 }] }, { name: '미분류' }],
-    rules: { repeatMin: 4 }, mask: false,
+    schemaVersion: 3, rules: { worstN: 4 }, mask: false, updates: [{ at: '2026-11-05T10:00', file: 'a.xlsx' }, null],
     plans: { S: { baseDate: '2026-10-26', rows: [{ id: 'x', action: 'a', status: '이상한값', planStart: '2026/11/2' }], confirmed: [{ at: '2026-10-20T10:00', rows: [] }] } }
   });
   assert.equal(db.records.length, 1);
@@ -403,14 +503,31 @@ test('저장 형식 — 깨진 값은 버리고 기본값 · 사용자 사전·�
   assert.deepEqual(db.types.map(t => t.name), ['내 유형']);
   assert.deepEqual(db.types[0].keywords, ['가']);
   assert.equal(db.types[0].actions[0].weeks, 1);
-  assert.equal(db.rules.repeatMin, 4);
+  assert.equal(db.rules.worstN, 4);
+  assert.equal(db.updates.length, 1);
   assert.equal(db.mask, false);
   assert.equal(db.plans.S.rows[0].status, 'open');
   assert.equal(db.plans.S.rows[0].planStart, '2026-11-02');
   assert.equal(db.plans.S.confirmed[0].version, 1);
 });
 
-test('1단계(v1) 기본 사전으로 저장된 데이터는 8종으로 옮김 · 직접 고른 유형·계획 행도 따라감', () => {
+test('2차(v2) 저장 데이터 → 3차: 8종에 도장/외관불량·녹/발청을 기타 앞에 · 옛 담당부서는 협력사 내부 부서로(확정본도 같이)', () => {
+  const v2 = L.restoreDb({ schemaVersion: 2, depts: ['부품품질팀', '협력사', '구매팀', '생산기술팀', '설계팀'], rules: { repeatMin: 5, partRepeatMin: 3 },
+    types: ['위치/치수', '간섭/정렬', '이종/누락', '용접불량', '누유/누수', '미조임', '성능이상', '기타'].map(name => ({ name, dept: '협력사', keywords: name === '기타' ? ['도장', '녹 발생', '이물'] : ['x'], actions: [{ text: '용접 조건(전류·전압·속도·예열) 표준 재설정, 작업표준서 개정', dept: '협력사' }, { text: '유효성 확인(대책 후 재발 여부 추적)', dept: '부품품질팀' }] })),
+    plans: { S: { rows: [{ id: 'r1', type: '기타', action: '실링면 가공 상태·오링·피팅 체결 확인', dept: '협력사' }, { id: 'r2', type: '기타', action: 'x', dept: '설계팀' }],
+      confirmed: [{ at: '2026-10-20T10:00', rows: [{ id: 'r1', type: '기타', action: '실링면 가공 상태·오링·피팅 체결 확인', dept: '협력사' }, { id: 'r2', type: '기타', action: 'x', dept: '설계팀' }] }] } } });
+  assert.deepEqual(L.typeNames(v2.types), L.typeNames(TYPES));
+  assert.deepEqual(v2.types[9].keywords, ['이물']);
+  assert.deepEqual(v2.depts, L.DEFAULT_DEPTS);
+  assert.deepEqual(v2.types[0].actions.map(a => a.dept), ['생산기술', '품질']);
+  assert.deepEqual(v2.plans.S.rows.map(r => r.dept), ['생산기술', '설계']);
+  assert.equal(L.planChangedSince(v2.plans.S), false);
+  assert.deepEqual(v2.rules, L.DEFAULT_RULES);
+  // 사용자가 부서를 바꿔 둔 경우는 그대로
+  const mine = L.restoreDb({ schemaVersion: 2, depts: ['QC', '생산'], plans: { S: { rows: [{ id: 'r', action: 'a', dept: 'QC' }] } } });
+  assert.deepEqual(mine.depts, ['QC', '생산']); assert.equal(mine.plans.S.rows[0].dept, 'QC');
+});
+test('1단계(v1) 기본 사전으로 저장된 데이터는 10종으로 옮김 · 직접 고른 유형·계획 행도 따라감', () => {
   const V1 = ['이종 불량', '용접 균열', '용접 불량', '가공 치수불량', '도장 불량', '외관 불량', '조립·체결 불량', '누유·누수', '녹·부식'].map(name => ({ name, keywords: ['x'] }));
   const db = L.restoreDb({ schemaVersion: 1, types: V1, records: [{ date: '2026-10-05', supplier: 'S', problem: 'a', typeManual: '가공 치수불량' }],
     plans: { S: { rows: [{ id: 'r1', type: '용접 균열', action: 'a' }], confirmed: [{ at: '2026-10-20T10:00', rows: [{ id: 'r1', type: '조립·체결 불량', action: 'a' }] }] } } });
@@ -431,7 +548,7 @@ test('붙여넣기 — 머리행 없으면 「발생일자·협력사·품번·�
   assert.equal(p.records.length, 2);
   assert.deepEqual(p.records[0], { date: '2026-10-05', partName: '커버', partNo: 'TP-1', problem: '비드 불량', supplier: '협력사 A', qty: 3, typeIn: '용접 불량', action: '재작업' });
   assert.equal(p.records[1].date, '2026-10-06');
-  assert.equal(L.enrich(p.records, TYPES)[1].type, '기타');
+  assert.equal(L.enrich(p.records, TYPES)[1].type, '도장/외관불량');
 });
 test('붙여넣기 — 머리행이 있으면 열 이름으로(순서 상관없음) · 칸 안 줄바꿈("…") · 내용 빈 줄은 건너뜀', () => {
   const t = '조치\t불량유형\t업체\t발생일\t내용\n"1차 선별\n2차 반품"\t위치·치수\t협력사 D\t2026-09-01\t"홀 ""A"" 위치 틀림"\n\t\t협력사 D\t2026-09-02\t';
@@ -477,6 +594,19 @@ test('판 맞추기 — index.html ?v= · logic.js · app.js 가 같은 판 (scr
   const v = versions();
   assert.equal(v.logic, L.VERSION, 'logic.js VERSION'); assert.equal(v.app, L.VERSION, 'app.js APP_VERSION');
   assert.ok(v.html.length >= 9 && v.html.every(x => x === L.VERSION), 'index.html 의 모든 js·css 에 ?v=' + L.VERSION + ' — ' + JSON.stringify(v.html));
+});
+
+const single = await import('../scripts/build-single.mjs');
+test('HTML 한 파일 — dist 가 지금 소스와 같음(낡지 않음) · 외부 파일 없음 · 같은 판', () => {
+  const fs = require('node:fs');
+  const { html, used } = single.buildSingle();
+  assert.ok(fs.existsSync(single.OUT), 'dist 파일 없음 — node scripts/build-single.mjs');
+  assert.ok(fs.readFileSync(single.OUT, 'utf8') === html, 'dist 가 낡았습니다 — node scripts/build-single.mjs (또는 bump-version) 로 다시 만드세요');
+  assert.equal(used.length, 9);
+  assert.ok(!/<script src=|<link rel="stylesheet"/.test(html));
+  assert.ok(html.includes("var VERSION = '" + L.VERSION + "'") && html.includes("var APP_VERSION = '" + L.VERSION + "'"));
+  assert.ok(html.includes('window.__SINGLE_FILE__ = true') && html.includes("if(L.protocol==='file:')return;"));
+  assert.ok(!/<\/script(?!>)/i.test(html.replace(/<\/script>/g, '')), '스크립트 안에 끊는 글자 없음');
 });
 
 console.log('\n' + passed + '개 통과' + (process.exitCode ? ' — 실패 있음' : ''));

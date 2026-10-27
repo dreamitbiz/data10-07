@@ -5,7 +5,7 @@
   var L = window.SQLogic;
   /* 판 맞추기 — 브라우저가 옛 logic.js 와 새 app.js 를 섞어 쓰면(Pages 캐시) 버튼과 결과가 어긋날 수 있어, 섞였으면 계산하지 않고 새로고침을 안내합니다.
      판은 scripts/bump-version.mjs 로 index.html(?v=) · logic.js 와 함께 올립니다. */
-  var APP_VERSION = '2026-10-27.1';
+  var APP_VERSION = '2026-10-27.2';
   if (!L || L.VERSION !== APP_VERSION) {
     var m0 = document.getElementById('main') || document.body;
     m0.innerHTML = '<section class="card" id="versionMismatch"><h1>새 판이 나왔습니다 — 새로고침(Ctrl+F5)해 주세요</h1><p class="alert warn">이 브라우저가 옛 파일과 새 파일을 섞어 불러왔습니다(js/logic.js ' +
@@ -13,19 +13,26 @@
       '<p>Windows 는 <b>Ctrl+F5</b>, Mac 은 <b>Cmd+Shift+R</b> 을 한 번 눌러 주세요. 쌓아 둔 자료는 지워지지 않습니다.</p></section>';
     return;
   }
-  (function () { var ft = document.querySelector('.site-footer .inner') || document.querySelector('.site-footer'); if (!ft) return; var s = document.createElement('span'); s.className = 'ver'; s.textContent = ' · 판 ' + APP_VERSION; ft.appendChild(s); })();
+  (function () {
+    var ft = document.querySelector('.site-footer .inner') || document.querySelector('.site-footer'); if (!ft) return;
+    var s = document.createElement('span'); s.className = 'ver'; s.textContent = ' · 판 ' + APP_VERSION + (window.__SINGLE_FILE__ ? ' (HTML 한 파일)' : ''); ft.appendChild(s);
+    if (!window.__SINGLE_FILE__) { ft.appendChild(document.createTextNode(' · ')); var a = document.createElement('a'); a.href = '#/settings'; a.textContent = 'HTML 파일로 받기'; a.addEventListener('click', function () { setTimeout(function () { var c = document.getElementById('singleCard'); if (c) c.scrollIntoView({ block: 'start' }); }, 50); }); ft.appendChild(a); }
+  })();
   var S = window.SQStore;
   var Sample = window.SQSample;
   var XLSX = window.XLSX;
   var XO = window.SQXlsx;
   var PAGE = 50;
-  var COLOR = { done: '#1f9d55', open: '#e8830c', hold: '#8e44ad' };
+  var SINGLE = !!window.__SINGLE_FILE__;   // scripts/build-single.mjs 가 만든 「HTML 한 파일」 판이면 true
+  var SINGLE_NAME = 'data10-07_협력사공정불량_개선관리.html';
+  var PAGES_URL = 'https://aebonlee.github.io/data10-07/';
 
   var db = S.loadDb();
   var ui = {
     an: { supplier: '', from: '', to: '', type: '', q: '', onlyUnc: false, page: 0 },
-    plan: { supplier: '', scale: 'week', aiText: '', parsed: null, mode: 'replace', showPrompt: false },
-    prog: { supplier: '', status: '', overdue: false, scale: 'month' },
+    plan: { supplier: '', scale: 'week', aiText: '', parsed: null, mode: 'replace', showPrompt: false, compact: false },
+    prog: { supplier: '', phase: '', scale: 'month' },
+    reply: { file: null, parsed: null, diff: null, take: {}, error: '' },
     rep: { supplier: '' },
     entry: { editId: '', keep: { date: '', supplier: '' }, paste: '', pasted: null, supplier: '', type: '', q: '', page: 0 },
     imp: null,
@@ -126,8 +133,14 @@
   function tag() { return db._sample ? '_예시데이터' : ''; }
   function all() { return L.enrich(db.records, db.types); }
   function suppliers() { return L.suppliersOf(db.records); }
-  function statusPill(st, overdue) {
-    return h('span', { class: 'pill st-' + st }, L.STATUS[st] || '미완료', overdue ? h('span', { class: 'late' }, ' · 지연') : null);
+  /* 진행상태 표시 — 저장값(완료·미완료·보류) + 오늘 날짜로 완료 · 진행 중 · 지연 · 예정 · 보류 (logic.js phaseOf) */
+  function statusPill(r) {
+    var ph = L.phaseOf(r, today());
+    return h('span', { class: 'pill st-' + ph }, L.PHASE[ph]);
+  }
+  /* 개선 필요 항목의 구분 — WORST n · 동일품번 */
+  function issueBadge(i) {
+    return i.kind === 'part' ? h('span', { class: 'flag part' }, '동일품번') : h('span', { class: 'flag w' + i.rank }, i.label);
   }
   function emptyNotice(main, title) {
     main.appendChild(pageHead(title));
@@ -205,8 +218,15 @@
   }
   function stackBar(st) {
     var tot = st.total || 1;
-    return h('span', { class: 'stack', role: 'img', 'aria-label': '완료 ' + st.done + ', 미완료 ' + st.open + ', 보류 ' + st.hold },
-      ['done', 'open', 'hold'].map(function (k) { return st[k] ? h('span', { class: 'stack-' + k, style: 'width:' + (st[k] / tot * 100) + '%' }) : null; }));
+    return h('span', { class: 'stack', role: 'img', 'aria-label': L.PHASE_ORDER.map(function (k) { return L.PHASE[k] + ' ' + st[k]; }).join(', ') },
+      L.PHASE_ORDER.map(function (k) { return st[k] ? h('span', { class: 'stack-' + k, style: 'width:' + (st[k] / tot * 100) + '%' }) : null; }));
+  }
+  /* 개선과제 진행현황 — 전체 · 진행 중 · 완료 · 지연 (수강생 그림의 「개선 MASTER PLAN 현황」) */
+  function phaseTiles(st, href) {
+    function tile(k, label, n, cls) { return h(href ? 'a' : 'div', { class: 'pt ' + cls, href: href ? href + (k ? '/' + k : '') : null }, h('span', { class: 'pt-k' }, label), h('span', { class: 'pt-v' }, String(n))); }
+    return h('div', { class: 'ptiles' },
+      tile('', '전체 과제', st.total, 'pt-all'), tile('doing', '진행 중', st.doing, 'pt-doing'), tile('done', '완료', st.done, 'pt-done'), tile('late', '지연', st.late, 'pt-late'),
+      h('p', { class: 'note pt-note' }, '예정 ' + st.planned + ' · 보류 ' + st.hold + ' · 완료율 ' + st.rate + '% — 진행 중 = 오늘이 개선 시작~개선 마감 사이, 지연 = 마감이 지났는데 완료가 아님'));
   }
 
   // ── 라우팅 ────────────────────────────────────────────────
@@ -229,6 +249,7 @@
     else if (r === 'plan') renderPlan(main);
     else if (r === 'progress') renderProgress(main);
     else if (r === 'report') renderReport(main);
+    else if (r === 'reply') renderReply(main);
     else if (r === 'settings') renderSettings(main);
     else renderHome(main);
   }
@@ -314,8 +335,9 @@
     main.appendChild(h('section', { class: 'dkpis' },
       kpi('불량 발생 건수', 'doc', fmt(an.total), '건', '최근 3개월 ' + last3.total + '건'),
       kpi('협력사', 'factory', an.suppliers.length, '곳', an.unclassified ? '유형 미분류 ' + an.unclassified + '건' : '모든 건 유형 분류됨'),
-      kpi('개선 필요 항목', 'alert', an.issues.length, '건', '반복 · 증가 추세 · 반복 품번 규칙', 'warn'),
-      kpi('개선활동 완료', 'check', ps.done + ' / ' + ps.total, '', ps.total ? '완료율 ' + ps.rate + '% · 지연 ' + ps.overdue + '건' : 'Master Plan 을 아직 만들지 않았습니다', 'ok')));
+      kpi('개선 필요 항목', 'alert', an.issues.length, '건', 'WORST ' + an.worst.length + ' · 동일품번 ' + an.repeatParts.length, 'warn'),
+      kpi('개선과제', 'check', ps.total, '건', ps.total ? '진행 중 ' + ps.doing + ' · 완료 ' + ps.done + ' · 지연 ' + ps.late : 'Master Plan 을 아직 만들지 않았습니다', 'ok')));
+    if (ps.total) main.appendChild(panel('개선 MASTER PLAN 현황', ['#/progress', '추진현황'], phaseTiles(ps, '#/progress'), 'p-tiles'));
 
     main.appendChild(h('div', { class: 'dcharts' },
       panel('협력사별 불량 건수', ['#/analysis', '불량 분석'], hbars(an.suppliers.map(function (s) { return { key: s.name, value: s.count, href: '#/analysis/' + encodeURIComponent(s.name) }; }), { label: '협력사별 불량 건수' })),
@@ -325,43 +347,37 @@
     var tb = h('tbody');
     an.issues.slice(0, 8).forEach(function (i) {
       tb.appendChild(h('tr', null,
-        h('td', { class: 'nw' }, i.supplier), h('td', { class: 'nw' }, i.type), h('td', { class: 'num' }, i.count + '건'),
-        h('td', null, issueFlags(i)),
+        h('td', { class: 'nw' }, i.supplier), h('td', { class: 'nw' }, issueBadge(i)), h('td', { class: 'nw' }, L.issueTitle(i)), h('td', { class: 'num' }, i.count + '건'),
         h('td', null, h('a', { class: 'btn btn-sm2', href: '#/plan/' + encodeURIComponent(i.supplier) }, '계획'))));
     });
     var issues = panel('개선 필요 항목 TOP 8', ['#/analysis', '전체 보기'], an.issues.length
-      ? h('div', { class: 'table-wrap flat' }, h('table', { class: 'list dash-table' }, h('thead', null, h('tr', null, ['협력사', '불량유형', '건수', '근거', 'Master Plan'].map(function (t) { return h('th', null, t); }))), tb))
-      : h('p', { class: 'note' }, '지금 규칙으로 걸린 항목이 없습니다. 설정에서 기준을 확인하세요.'), 'a-issues');
+      ? h('div', { class: 'table-wrap flat' }, h('table', { class: 'list dash-table' }, h('thead', null, h('tr', null, ['협력사', '구분', '불량유형 · 품번', '건수', 'Master Plan'].map(function (t) { return h('th', null, t); }))), tb))
+      : h('p', { class: 'note' }, '아직 개선 필요 항목이 없습니다.'), 'a-issues');
 
     var pt = h('tbody');
     suppliers().forEach(function (s) {
       var p = db.plans[s]; if (!p || !p.rows.length) return;
       var st = L.planStats(p.rows, today());
       pt.appendChild(h('tr', { class: 'clickable', tabindex: '0', onclick: function () { location.hash = '#/plan/' + encodeURIComponent(s); }, onkeydown: function (e) { if (e.key === 'Enter') location.hash = '#/plan/' + encodeURIComponent(s); } },
-        h('td', { class: 'nw' }, s), h('td', { class: 'stack-cell' }, stackBar(st)), h('td', { class: 'num' }, st.done + '/' + st.total), h('td', { class: 'num' }, st.overdue ? h('span', { class: 'late' }, st.overdue + '건') : '0')));
+        h('td', { class: 'nw' }, s), h('td', { class: 'stack-cell' }, stackBar(st)), h('td', { class: 'num' }, st.total), h('td', { class: 'num' }, st.doing), h('td', { class: 'num' }, st.done), h('td', { class: 'num' }, st.late ? h('span', { class: 'late' }, String(st.late)) : '0')));
     });
     var prog = panel('협력사별 추진현황', ['#/progress', '추진현황'], pt.children.length
-      ? h('div', null, h('div', { class: 'table-wrap flat' }, h('table', { class: 'list dash-table' }, h('thead', null, h('tr', null, ['협력사', '상태', '완료', '지연'].map(function (t) { return h('th', null, t); }))), pt)), legend())
+      ? h('div', null, h('div', { class: 'table-wrap flat' }, h('table', { class: 'list dash-table' }, h('thead', null, h('tr', null, ['협력사', '진행', '전체', '진행 중', '완료', '지연'].map(function (t) { return h('th', null, t); }))), pt)), legend())
       : h('p', { class: 'note' }, '아직 Master Plan 이 없습니다. 「MASTER PLAN」에서 협력사를 골라 「분석 및 초안 생성」을 누르세요.'), 'a-prog');
     main.appendChild(h('div', { class: 'dash-low' }, issues, prog));
     main.appendChild(flowGuide());
   }
-  function issueFlags(i) {
-    return h('span', { class: 'flags' },
-      i.flags.repeat ? h('span', { class: 'flag', title: i.reasons.filter(function (r) { return r.indexOf('반복 발생') === 0; })[0] }, '반복') : null,
-      i.flags.trend ? h('span', { class: 'flag up', title: i.reasons.filter(function (r) { return r.indexOf('증가') === 0; })[0] }, '증가 ' + i.prev + '→' + i.recent) : null,
-      i.flags.part ? h('span', { class: 'flag part', title: i.reasons.filter(function (r) { return r.indexOf('반복 품번') === 0; })[0] }, '품번 ' + i.repeatParts[0].partNo + ' ' + i.repeatParts[0].count + '건') : null);
-  }
   function legend() {
-    return h('ul', { class: 'legend' }, ['done', 'open', 'hold'].map(function (k) { return h('li', null, h('i', { class: 'lg-' + k }), L.STATUS[k]); }));
+    return h('ul', { class: 'legend' }, L.PHASE_ORDER.map(function (k) { return h('li', null, h('i', { class: 'lg-' + k }), L.PHASE[k]); }));
   }
   function flowGuide() {
     var steps = [
       ['#/entry', '불량 등록', '화면에서 바로 적거나 엑셀 표를 복사해 붙여 넣습니다'],
-      ['#/analysis', '불량 분석', '불량유형 8종별·협력사별로 모아 개선 필요 항목을 찾습니다'],
-      ['#/plan', 'MASTER PLAN', '유형별 기본 대책으로 초안 → 직접 다듬기 → 간트로 계획 확정'],
-      ['#/progress', '추진현황', '담당자가 실적과 완료·미완료·보류 상태를 적습니다'],
-      ['#/report', '보고서 출력', '화면의 표·Master Plan·간트를 그대로 Excel 로 내보냅니다']
+      ['#/analysis', '불량 분석', '불량유형별 WORST 1·2·3 과 동일품번 2건 이상을 개선 필요 항목으로 찾습니다'],
+      ['#/plan', 'MASTER PLAN', '유형별 기본 대책으로 초안 → 직접 다듬기(Copilot 등) → 간트로 계획 확정'],
+      ['#/report', 'Excel 추출', '「불량목록」·「MASTER PLAN」 두 시트를 협력사에 보냅니다'],
+      ['#/reply', '진행사항 업로드', '협력사가 고쳐 회신한 Excel 을 올려 바뀐 칸만 반영합니다'],
+      ['#/progress', '추진현황', '진행 중 · 완료 · 지연 · 예정을 협력사별로 봅니다']
     ];
     return panel('일하는 순서', null, h('ol', { class: 'flow' }, steps.map(function (s, i) {
       return h('li', null, h('a', { href: s[0] }, h('span', { class: 'flow-n' }, String(i + 1)), h('span', { class: 'flow-t' }, h('strong', null, s[1]), h('span', null, s[2])), icon('chev', 'q-chev')));
@@ -794,7 +810,7 @@
     main.appendChild(h('section', { class: 'dkpis' },
       kpi('불량 발생 건수', 'doc', fmt(an.total), '건', an.from ? an.from + ' ~ ' + an.to : ''),
       an.hasQty ? kpi('불량 수량', 'layers', fmt(an.qty), '개', '수량 열이 있는 행만 합계') : kpi('협력사', 'factory', an.suppliers.length, '곳'),
-      kpi('개선 필요 항목', 'alert', an.issues.length, '건', '설정의 규칙 기준', 'warn'),
+      kpi('개선 필요 항목', 'alert', an.issues.length, '건', 'WORST ' + an.worst.length + ' · 동일품번 ' + an.repeatParts.length, 'warn'),
       kpi('유형 미분류', 'list', an.unclassified, '건', an.unclassified ? '아래 표에서 유형을 고르거나 키워드를 더하세요' : '모두 분류됨', an.unclassified ? 'warn' : 'ok')));
     if (!an.total) { main.appendChild(h('section', { class: 'card' }, h('p', null, '이 조건에 맞는 공정불량이 없습니다.'))); return; }
 
@@ -806,35 +822,43 @@
     main.appendChild(h('div', { class: st.supplier ? 'grid-2 gap-b' : 'dcharts' }, charts));
     if (!st.supplier && an.suppliers.length > 1) main.appendChild(crossTable(an));
 
-    // 개선 필요 항목
-    var list = h('ul', { class: 'issues' });
-    an.issues.forEach(function (i) {
-      list.appendChild(h('li', { class: 'issue' },
-        h('div', { class: 'issue-head' }, h('strong', null, i.supplier + ' · ' + i.type), h('span', { class: 'num' }, i.count + '건'), issueFlags(i),
-          h('a', { class: 'btn btn-sm2', href: '#/plan/' + encodeURIComponent(i.supplier) }, 'Master Plan')),
-        h('ul', { class: 'reasons' }, i.reasons.map(function (r) { return h('li', null, r); })),
-        i.problems.length ? h('p', { class: 'note' }, '문제점 예: ' + i.problems.slice(0, 3).map(function (p) { return '「' + p + '」'; }).join(' ')) : null));
-    });
-    var r = db.rules;
-    main.appendChild(h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, '개선 필요 항목 ' + an.issues.length + '건'), h('a', { class: 'dp-more', href: '#/settings' }, '기준 바꾸기', icon('chev'))),
-      h('p', { class: 'note' }, '협력사 × 불량유형마다 — 반복 발생(기간 안 ' + r.repeatMin + '건 이상) · 증가 추세(최근 ' + r.trendMonths + '개월 ' + r.trendMin + '건 이상이고 직전 ' + r.trendMonths + '개월보다 ' + r.trendRate + '% 이상 많음) · 반복 품번(같은 품번 ' + r.partRepeatMin + '건 이상) 가운데 하나라도 걸리면 올립니다. 위에 있을수록 건수·증가·반복 품번이 많은 항목입니다.'),
-      an.issues.length ? list : h('p', null, '규칙에 걸린 항목이 없습니다.')));
-
-    // 반복 품번
-    if (an.repeatParts.length) main.appendChild(h('section', { class: 'card' }, h('h2', null, '반복 품번 ' + an.repeatParts.length + '개'),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'list' },
-        h('thead', null, h('tr', null, ['협력사', '품번', '품명', '건수', '불량유형', '최근 발생'].map(function (t) { return h('th', null, t); }))),
-        h('tbody', null, an.repeatParts.slice(0, 30).map(function (p) { return h('tr', null, h('td', { class: 'nw' }, p.supplier), h('td', { class: 'nw' }, p.partNo), h('td', null, p.partName), h('td', { class: 'num' }, p.count), h('td', null, p.types.join(', ')), h('td', { class: 'nw' }, p.last)); }))))));
-
+    main.appendChild(issuesCard(an));
     main.appendChild(classifyCard(an));
+  }
+  /* 개선 필요 항목 — 수강생 기준 두 가지만(2026-10-27): ① 불량유형별 WORST 1·2·3 ② 동일품번 2건 이상.
+     불량이 1건이라도 개선 대상이지만, 이 두 경우를 우선 개선 항목으로 올립니다. 근거 글 칸은 두지 않습니다. */
+  function issuesCard(an) {
+    var r = db.rules, sups = an.suppliers.map(function (x) { return x.name; });
+    var ws = {}; an.worst.forEach(function (i) { (ws[i.supplier] || (ws[i.supplier] = []))[i.rank - 1] = i; });
+    var cols = []; for (var k = 1; k <= r.worstN; k++) cols.push(k);
+    var wt = h('div', { class: 'table-wrap' }, h('table', { class: 'list worst' },
+      h('thead', null, h('tr', null, h('th', null, '협력사'), cols.map(function (k) { return h('th', null, 'WORST ' + k); }), h('th', null, 'Master Plan'))),
+      h('tbody', null, sups.filter(function (s) { return ws[s]; }).map(function (s) {
+        return h('tr', null, h('th', { scope: 'row', class: 'nw' }, s), cols.map(function (k) { var i = ws[s][k - 1]; return h('td', { class: 'nw' }, i ? [i.type, h('small', { class: 'note' }, ' ' + i.count + '건')] : '—'); }),
+          h('td', null, h('a', { class: 'btn btn-sm2', href: '#/plan/' + encodeURIComponent(s) }, '계획')));
+      }))));
+    var pt = an.repeatParts.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'list' },
+      h('thead', null, h('tr', null, ['협력사', '품번', '품명', '건수', '불량유형', '최근 발생', 'Master Plan'].map(function (t) { return h('th', null, t); }))),
+      h('tbody', null, an.repeatParts.slice(0, 60).map(function (p) {
+        return h('tr', null, h('td', { class: 'nw' }, p.supplier), h('td', { class: 'nw' }, p.partNo), h('td', null, p.partName), h('td', { class: 'num' }, p.count), h('td', null, p.types.join(', ')), h('td', { class: 'nw' }, p.last),
+          h('td', null, h('a', { class: 'btn btn-sm2', href: '#/plan/' + encodeURIComponent(p.supplier) }, '계획')));
+      })))) : h('p', { class: 'note' }, '같은 품번이 ' + r.partRepeatMin + '건 이상인 것이 없습니다.');
+    return h('section', { class: 'card', id: 'issuesCard' },
+      h('div', { class: 'card-head' }, h('h2', null, '개선 필요 항목 ' + an.issues.length + '건'), h('a', { class: 'dp-more', href: '#/settings' }, '기준 바꾸기', icon('chev'))),
+      h('p', { class: 'note' }, '불량이 1건이라도 개선 대상입니다. 그 가운데 아래 두 경우를 우선 개선 항목으로 올리고, Master Plan 초안도 이 항목으로 만듭니다.'),
+      h('h3', null, '① 불량유형별 WORST 1·2' + (r.worstN >= 3 ? '·3' : '') + (r.worstN > 3 ? '…' + r.worstN : '') + ' — 협력사마다 건수가 많은 불량유형'),
+      an.worst.length ? wt : h('p', { class: 'note' }, '분류된 불량이 없습니다.'),
+      h('p', { class: 'note' }, '건수가 같으면 최근에 발생한 유형이 앞입니다. 미분류는 순위에서 뺍니다.'),
+      h('h3', { style: 'margin-top:16px' }, '② 동일품번 ' + r.partRepeatMin + '건 이상 — 같은 협력사·같은 품번(불량유형은 달라도 셈) ' + an.repeatParts.length + '개'),
+      pt);
   }
   function crossTable(an) {
     var types = an.byType.map(function (t) { return t.type; });
     var m = {}, max = 1;
     an.rows.forEach(function (r) { var k = r.supplier + '\u0000' + r.type; m[k] = (m[k] || 0) + 1; max = Math.max(max, m[k]); });
-    var issueKey = {}; an.issues.forEach(function (i) { issueKey[i.supplier + '\u0000' + i.type] = 1; });
+    var issueKey = {}; an.worst.forEach(function (i) { issueKey[i.supplier + '\u0000' + i.type] = 1; });
     return h('section', { class: 'card' }, h('h2', null, '협력사 × 불량유형'),
-      h('p', { class: 'note' }, '칸이 진할수록 건수가 많습니다. 굵은 테두리는 개선 필요 항목입니다.'),
+      h('p', { class: 'note' }, '칸이 진할수록 건수가 많습니다. 굵은 테두리는 협력사별 WORST 1·2·3 입니다.'),
       h('div', { class: 'table-wrap' }, h('table', { class: 'list cross' },
         h('thead', null, h('tr', null, h('th', null, '협력사'), types.map(function (t) { return h('th', null, t); }), h('th', { class: 'num' }, '합계'))),
         h('tbody', null, an.suppliers.map(function (s) {
@@ -928,8 +952,8 @@
     if (!plan) {
       var an1 = L.analyze(all(), { supplier: s }, db.rules);
       main.appendChild(h('section', { class: 'card' }, h('h2', null, s + ' — 아직 Master Plan 이 없습니다'),
-        h('p', null, '공정불량 ' + an1.total + '건 · 개선 필요 항목 ' + an1.issues.length + '건' + (an1.issues.length ? ' (' + an1.issues.map(function (i) { return i.type; }).join(', ') + ')' : '') + '.'),
-        h('p', { class: 'note' }, '「분석 및 초안 생성」을 누르면 개선 필요 항목의 불량유형마다 설정의 기본 대책으로 초안을 만듭니다(규칙에 걸린 항목이 없으면 건수 상위 3개 유형). AI 없이 규칙으로 만들고, 간트에서 행을 눌러 직접 고친 뒤 「계획 확정」합니다. 사내 허용 AI 가 있으면 다듬기에 쓸 수 있습니다(선택).')));
+        h('p', null, '공정불량 ' + an1.total + '건 · 개선 필요 항목 ' + an1.issues.length + '건' + (an1.issues.length ? ' (' + an1.issues.map(function (i) { return i.kind === 'part' ? '동일품번 ' + i.partNo : i.label + ' ' + i.type; }).join(', ') + ')' : '') + '.'),
+        h('p', { class: 'note' }, '「분석 및 초안 생성」을 누르면 불량유형 WORST 1·2·3 마다 설정의 기본 대책을, 동일품번 2건 이상인 품번마다 「원인 분석·재발 방지」 한 줄을 넣어 초안을 만듭니다. 간트에서 행을 눌러 직접 고친 뒤 「계획 확정」합니다. Copilot 등으로 다듬을 수도 있습니다(아래 칸).')));
       return;
     }
     var an = planAnalysis(s, plan);
@@ -937,11 +961,11 @@
     var iss = an.issues.filter(function (i) { return i.supplier === s; });
     main.appendChild(h('section', { class: 'dkpis six' },
       kpi('불량 발생 건수', 'doc', fmt(an.total), '건', an.from + ' ~ ' + an.to),
-      kpi('주요 불량 유형 수', 'alert', iss.length, '개', '개선 필요 항목', 'warn'),
-      kpi('개선 활동 수', 'list', stt.total, '건'),
-      kpi('추진 기간 일수', 'cal', stt.days, '일', stt.start ? stt.start + ' ~ ' + stt.end : ''),
-      kpi('완료 / 전체', 'check', stt.done + ' / ' + stt.total, '', '완료율 ' + stt.rate + '%', 'ok'),
-      kpi('미완료 / 보류', 'pause', stt.open + ' / ' + stt.hold, '', stt.overdue ? '계획일 지난 미완료 ' + stt.overdue + '건' : '지연 없음', stt.overdue ? 'bad' : 'hold')));
+      kpi('개선 필요 항목', 'alert', iss.length, '건', 'WORST ' + iss.filter(function (i) { return i.kind === 'worst'; }).length + ' · 동일품번 ' + iss.filter(function (i) { return i.kind === 'part'; }).length, 'warn'),
+      kpi('개선 활동 수', 'list', stt.total, '건', '추진 ' + stt.days + '일' + (stt.start ? ' (' + stt.start + ' ~ ' + stt.end + ')' : '')),
+      kpi('진행 중', 'clock', stt.doing, '건', '예정 ' + stt.planned + '건', 'doing'),
+      kpi('완료', 'check', stt.done, '건', '완료율 ' + stt.rate + '%', 'ok'),
+      kpi('지연 / 보류', 'pause', stt.late + ' / ' + stt.hold, '', stt.late ? '마감이 지난 미완료 ' + stt.late + '건' : '지연 없음', stt.late ? 'bad' : 'hold')));
 
     main.appendChild(aiSummaryCard(s, plan, an, iss));
     main.appendChild(ganttCard(plan.rows, {
@@ -951,7 +975,7 @@
         h('button', { type: 'button', class: 'btn', onclick: function () { openDrawer(s, null); } }, icon('plus'), '개선활동 추가'),
         h('button', { type: 'button', class: 'btn btn-ok', onclick: function () { confirmPlanUi(s); } }, icon('tick'), '계획 확정'),
         h('button', { type: 'button', class: 'btn', onclick: function () { reloadDraft(s); } }, icon('redo'), '초안 다시 불러오기'),
-        h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { downloadReport([s]); } }, icon('down'), 'Excel 보고서(.xlsx) 다운로드')
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { downloadReport([s]); } }, icon('down'), 'Excel 추출 (불량목록 · MASTER PLAN)')
       ]
     }));
     main.appendChild(aiCard(s, plan, an));
@@ -977,7 +1001,7 @@
     var fromAi = p && p.aiAnswer;
     confirmBox('초안 다시 불러오기', (fromAi ? '마지막으로 반영한 AI 답으로' : '설정의 기본 대책으로') + ' 초안을 다시 만듭니다.\n지금 계획 ' + p.rows.length + '건은 지워집니다(직접 추가한 행도 포함). 확정 이력은 남습니다.', '다시 불러오기', function () {
       if (fromAi) {
-        var r = L.parseAiPlan(p.aiAnswer, { types: db.types, aliases: db.aliases, supplier: s, baseDate: p.baseDate });
+        var r = L.parseAiPlan(p.aiAnswer, { types: db.types, aliases: db.aliases, supplier: s, baseDate: p.baseDate, depts: db.depts });
         p.rows = r.rows; p.aiSummary = r.summary; p.aiChecks = r.checks;
       } else {
         p.rows = L.buildDraft(planAnalysis(s, p), db.types, { supplier: s, baseDate: p.baseDate });
@@ -997,10 +1021,11 @@
   }
   function aiSummaryCard(s, plan, an, iss) {
     var top = an.byType.filter(function (t) { return t.type !== L.UNCLASSIFIED; })[0];
+    var w = iss.filter(function (i) { return i.kind === 'worst'; }).sort(function (a, b) { return a.rank - b.rank; }), pp = iss.filter(function (i) { return i.kind === 'part'; });
     var rule = s + ' 공정불량 ' + an.total + '건 가운데 ' + (top ? top.type + '이(가) ' + top.count + '건(' + top.pct + '%)으로 가장 많습니다.' : '분류된 유형이 없습니다.') +
-      (iss.length ? ' 개선 필요 항목은 ' + iss.map(function (i) { return i.type + (i.flags.trend ? '(증가 추세)' : ''); }).join(', ') + '입니다.' : ' 규칙에 걸린 개선 필요 항목은 없습니다.');
-    var chips = (iss.length ? iss : an.byType.filter(function (t) { return t.type !== L.UNCLASSIFIED; }).slice(0, 3).map(function (t) { return { type: t.type, count: t.count, flags: {} }; }))
-      .map(function (i) { return h('span', { class: 'chip' + (i.flags.trend ? ' up' : '') }, i.type, h('small', null, ' ' + i.count + '건' + (i.flags.trend ? ' · 증가' : ''))); });
+      (w.length ? ' WORST 는 ' + w.map(function (i) { return i.type; }).join(' · ') + '이고' : '') + (pp.length ? ' 같은 품번이 2건 이상인 품번이 ' + pp.length + '개(' + pp.slice(0, 3).map(function (p) { return p.partNo; }).join(', ') + (pp.length > 3 ? ' 등' : '') + ') 있습니다.' : (w.length ? ' 같은 품번이 반복된 것은 없습니다.' : ''));
+    var chips = w.map(function (i) { return h('span', { class: 'chip' }, h('b', null, i.label + ' '), i.type, h('small', null, ' ' + i.count + '건')); })
+      .concat(pp.slice(0, 6).map(function (p) { return h('span', { class: 'chip up' }, h('b', null, '동일품번 '), p.partNo, h('small', null, ' ' + p.count + '건')); }));
     return h('section', { class: 'card ai-sum' },
       h('div', { class: 'card-head' }, h('h2', null, icon('chip', 'ai-chip'), '불량 분석 요약')),
       h('div', { class: 'chips' }, chips),
@@ -1019,7 +1044,7 @@
     // 좁은 화면: 유형·담당부서는 개선대책 칸 안에 작게 넣고 그 칸을 왼쪽에 붙여 둡니다(막대를 옆으로 밀어 봐도 어느 행인지 보이게)
     var narrow = document.documentElement.clientWidth < 700;
     var fixed = narrow ? [['개선대책', 148], ['상태', 74]]
-      : o.showSupplier ? [['협력사', 96], ['불량유형', 104], ['개선대책', 240], ['담당부서', 92], ['실적 상태', 92]] : [['불량유형', 110], ['개선대책', 260], ['담당부서', 96], ['실적 상태', 92]];
+      : o.showSupplier ? [['협력사', 96], ['불량유형', 104], ['개선대책', 240], ['담당부서', 92], ['진행상태', 92]] : [['불량유형', 110], ['개선대책', 260], ['담당부서', 96], ['진행상태', 92]];
     var colgroup = h('colgroup', null, fixed.map(function (f) { return h('col', { style: 'width:' + f[1] + 'px' }); }), cols.map(function () { return h('col', { style: 'width:' + W + 'px' }); }));
     var groups = L.groupSpans(cols);
     var head = h('thead', null,
@@ -1028,23 +1053,23 @@
     var tb = h('tbody');
     if (!rows.length) tb.appendChild(h('tr', null, h('td', { colspan: String(fixed.length + cols.length), class: 'note' }, '개선활동이 없습니다. 「개선활동 추가」로 넣으세요.')));
     rows.forEach(function (r) {
-      var od = L.isOverdue(r, t);
+      var ph = L.phaseOf(r, t);
       var lane = h('div', { class: 'g-lane', style: 'width:' + (cols.length * W) + 'px;background-size:' + W + 'px 100%' });
       var sp = L.span(r.planStart, r.planEnd, cols);
-      if (sp) lane.appendChild(h('span', { class: 'g-plan st-' + r.status, style: 'left:' + (sp[0] * W + 2) + 'px;width:' + ((sp[1] - sp[0] + 1) * W - 4) + 'px', title: '계획 ' + r.planStart + ' ~ ' + r.planEnd }));
+      if (sp) lane.appendChild(h('span', { class: 'g-plan st-' + ph, style: 'left:' + (sp[0] * W + 2) + 'px;width:' + ((sp[1] - sp[0] + 1) * W - 4) + 'px', title: '계획 ' + r.planStart + ' ~ ' + r.planEnd }));
       if (r.actStart) {
         var ae = r.actEnd || (r.status === 'done' ? r.actStart : (t > r.actStart ? t : r.actStart));
         var sa = L.span(r.actStart, ae, cols);
-        if (sa) lane.appendChild(h('span', { class: 'g-act st-' + r.status + (r.actEnd ? '' : ' ongoing'), style: 'left:' + (sa[0] * W + 2) + 'px;width:' + ((sa[1] - sa[0] + 1) * W - 4) + 'px', title: '실적 ' + r.actStart + ' ~ ' + (r.actEnd || '진행 중') }));
+        if (sa) lane.appendChild(h('span', { class: 'g-act st-' + ph + (r.actEnd ? '' : ' ongoing'), style: 'left:' + (sa[0] * W + 2) + 'px;width:' + ((sa[1] - sa[0] + 1) * W - 4) + 'px', title: '실적 ' + r.actStart + ' ~ ' + (r.actEnd || '진행 중') }));
       }
       if (todayX >= 0) lane.appendChild(h('span', { class: 'g-now', style: 'left:' + todayX + 'px' }));
       var cells = [];
       if (narrow) cells.push(h('td', { class: 'g-fix g-stick g-act-text' }, h('small', { class: 'note' }, (o.showSupplier ? r.supplier + ' · ' : '') + r.type + ' · ' + r.dept), h('span', { class: 'clip-2' }, r.action)),
-        h('td', { class: 'g-fix' }, statusPill(r.status, od)));
+        h('td', { class: 'g-fix' }, statusPill(r)));
       else {
       if (o.showSupplier) cells.push(h('td', { class: 'g-fix g-stick' }, r.supplier));
       cells.push(h('td', { class: 'g-fix' }, r.type), h('td', { class: 'g-fix g-act-text' }, h('span', { class: 'clip-2' }, r.action), r.owner ? h('small', { class: 'note' }, r.owner) : null),
-        h('td', { class: 'g-fix' }, r.dept), h('td', { class: 'g-fix' }, statusPill(r.status, od)));
+        h('td', { class: 'g-fix' }, r.dept), h('td', { class: 'g-fix' }, statusPill(r), r.progress !== '' && r.status !== 'done' ? h('small', { class: 'note pg' }, r.progress + '%') : null));
       }
       tb.appendChild(h('tr', { class: 'clickable', tabindex: '0', 'aria-label': r.type + ' — ' + r.action + ' (눌러서 계획·실적 입력)',
         onclick: function () { o.onRow(r); }, onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); o.onRow(r); } } },
@@ -1056,26 +1081,32 @@
     }));
     return h('section', { class: 'card gantt-card' },
       h('div', { class: 'card-head' }, h('h2', null, o.title), o.state ? h('span', { class: 'badge ' + (o.state.indexOf('확정') === 0 ? (o.state.indexOf('수정') > 0 ? 'warn' : 'ok') : 'muted') }, o.state) : null, scaleBtns),
-      h('div', { class: 'g-legend' }, legend(), h('span', { class: 'note' }, '위 얇은 막대 = 계획 · 아래 굵은 막대 = 실적 · 세로선 = 오늘 · 행을 누르면 오른쪽 칸에서 계획·실적을 적습니다')),
+      h('div', { class: 'g-legend' }, legend(), h('span', { class: 'note' }, '위 얇은 막대 = 계획(개선 시작~마감) · 아래 굵은 막대 = 실적 · 세로선 = 오늘 · 행을 누르면 오른쪽 칸에서 계획·실적을 적습니다')),
       h('div', { class: 'table-wrap gantt-wrap' }, h('table', { class: 'gantt', style: 'width:' + tableW + 'px' }, colgroup, head, tb)),
       o.actions ? h('div', { class: 'btn-row', style: 'margin-top:14px' }, o.actions) : null);
   }
 
-  // AI 로 구체화 — 사실만 담은 프롬프트(협력사·품번은 별칭) → 복사 → 답 붙여 넣기 → 계획 행으로
+  // AI 로 구체화 — 사실만 담은 프롬프트(협력사·품번은 별칭) → 복사 → Copilot(사내 허용)·임시 채팅 ChatGPT·Claude·Gemini 에 붙여 넣기 → 답 붙여 넣기 → 계획 행으로.
+  // API 키가 필요 없습니다. 사내 AI 서버로 바로 보내기는 접어 둔 선택 기능입니다.
   function aiCard(s, plan, an) {
     db.aliases = L.updateAliases(db.aliases, db.records);
-    var info = L.buildAiPromptInfo({ supplier: s, an: an, rows: plan.rows.filter(function (r) { return r.source === 'template'; }), types: db.types, depts: db.depts, baseDate: plan.baseDate, aliases: db.mask ? db.aliases : null });
+    var info = L.buildAiPromptInfo({ supplier: s, an: an, rows: plan.rows.filter(function (r) { return r.source === 'template'; }), types: db.types, depts: db.depts, baseDate: plan.baseDate, aliases: db.mask ? db.aliases : null, compact: ui.plan.compact });
+    var target = L.AI_TARGETS.filter(function (x) { return x.id === db.aiTarget; })[0] || L.AI_TARGETS[0];
+    var tsel = h('div', { class: 'seg ai-targets', role: 'radiogroup', 'aria-label': '붙여 넣을 AI' }, L.AI_TARGETS.map(function (x) {
+      return h('button', { type: 'button', role: 'radio', 'aria-checked': x.id === target.id ? 'true' : 'false', onclick: function () { db.aiTarget = x.id; save(); render(); } }, x.name);
+    }));
+    var compact = h('input', { type: 'checkbox', checked: ui.plan.compact, onchange: function (e) { ui.plan.compact = e.target.checked; render(); } });
     var mask = h('input', { type: 'checkbox', checked: db.mask, onchange: function (e) { db.mask = e.target.checked; save(); render(); } });
     var box = h('textarea', { class: 'prompt-box', readonly: true, 'aria-label': 'AI 프롬프트', rows: '14' }); box.value = info.prompt;
     var ans = h('textarea', { class: 'prompt-box answer', 'aria-label': 'AI 답 붙여 넣기', rows: '10', placeholder: 'AI 답을 여기에 붙여 넣으세요 — 「요약:」 줄, 「| 불량유형 | 개선대책 | 담당부서 | 시작 | 기간 |」 표, 「확인 필요:」 줄을 읽습니다.' });
     ans.value = ui.plan.aiText;
     ans.addEventListener('input', function () { ui.plan.aiText = ans.value; });
     function readAnswer() {
-      var r = L.parseAiPlan(ans.value, { types: db.types, aliases: db.aliases, supplier: s, baseDate: plan.baseDate });
+      var r = L.parseAiPlan(ans.value, { types: db.types, aliases: db.aliases, supplier: s, baseDate: plan.baseDate, depts: db.depts });
       ui.plan.parsed = r; ui.plan.aiText = ans.value; render();
       if (!r.rows.length) toast('표 줄을 찾지 못했습니다. 답이 「| 불량유형 | 개선대책 | … |」 표 형식인지 확인해 주세요.', true);
     }
-    var send = window.AIPanel.sendButton('설정한 AI 서버로 보내기', function () { return info.prompt; }, function (text) { ans.value = text; ui.plan.aiText = text; readAnswer(); }, { toast: toast, settingsHref: '#/settings' });
+    var send = window.AIPanel.sendButton('사내 AI 서버로 바로 보내기', function () { return info.prompt; }, function (text) { ans.value = text; ui.plan.aiText = text; readAnswer(); }, { toast: toast, settingsHref: '#/settings' });
     var preview = null, p = ui.plan.parsed;
     if (p) {
       var known = L.typeNames(db.types);
@@ -1093,15 +1124,18 @@
     }
     var openAi = ui.plan.aiOpen || !!ui.plan.parsed || !!ui.plan.aiText;
     return h('details', { class: 'card ai-card', id: 'aiCard', open: openAi, ontoggle: function (e) { ui.plan.aiOpen = e.target.open; } },
-      h('summary', { class: 'card-head' }, h('h2', null, icon('chip', 'ai-chip'), 'AI 로 개선대책 다듬기 — 선택'), h('span', { class: 'note' }, '사내에서 쓰도록 허용된 AI 가 있을 때만 씁니다. 없으면 위 초안(기본 대책)을 직접 고쳐 쓰면 됩니다.')),
+      h('summary', { class: 'card-head' }, h('h2', null, icon('chip', 'ai-chip'), 'AI(Copilot 등)로 개선대책 다듬기 — 선택'), h('span', { class: 'note' }, '프롬프트를 복사해 Copilot 이나 임시 채팅(ChatGPT·Claude·Gemini)에 붙여 넣습니다. API 키가 필요 없습니다.')),
+      h('div', { class: 'field' }, h('span', null, '붙여 넣을 AI'), tsel),
       h('ol', { class: 'steps' },
-        h('li', null, '아래 프롬프트를 복사해 사내에서 허용된 AI 에 붙여 넣습니다(외부 AI 에는 회사 규정이 허용할 때만). 프롬프트에는 이 도구가 계산한 사실만 들어 있습니다.'),
-        h('li', null, 'AI 답 전체를 복사해 「AI 답」 칸에 붙여 넣고 「답 읽기」를 누릅니다.'),
-        h('li', null, '읽은 결과를 확인하고 「계획에 반영」 → 간트에서 행을 눌러 담당자·일정을 다듬은 뒤 「계획 확정」합니다.')),
-      h('label', { class: 'check' }, mask, '협력사 이름과 품번을 별칭(업체1, 품목1)으로 가리기 — 권장. 대응표는 이 브라우저에만 있고, AI 답의 별칭은 원래 이름으로 되돌립니다.'),
-      info.leaks.length ? h('p', { class: 'alert warn' }, '가리지 못한 이름이 프롬프트에 남아 있습니다: ' + info.leaks.join(', ') + ' — 보내기 전에 직접 지워 주세요.') : null,
+        h('li', null, '「프롬프트 복사」를 누릅니다. 프롬프트에는 이 도구가 계산한 사실만 들어 있고, 협력사·품번은 별칭으로 가립니다.'),
+        h('li', null, target.how + (target.id === 'copilot' ? '' : ' 임시 채팅은 대화 기록이 남지 않습니다. 회사 규정이 허용하는 범위에서만 쓰세요.')),
+        h('li', null, 'AI 답 전체를 복사해 아래 「AI 답」 칸에 붙여 넣고 「답 읽기」 → 「계획에 반영」 → 간트에서 담당자·일정을 다듬은 뒤 「계획 확정」합니다.')),
+      h('label', { class: 'check' }, mask, '협력사 이름과 품번을 별칭(업체1, 품목1)으로 가리기 — 권장(특히 임시 채팅). 대응표는 이 브라우저에만 있고, AI 답의 별칭은 원래 이름으로 되돌립니다.'),
+      h('label', { class: 'check' }, compact, '짧게 — 입력 글자 수가 빠듯할 때(문제점 기록을 유형마다 2건으로, 지금 초안 줄을 뺌)'),
+      info.leaks.length ? h('p', { class: 'alert warn' }, '가리지 못한 이름이 프롬프트에 남아 있습니다: ' + info.leaks.join(', ') + ' — 붙여 넣기 전에 직접 지워 주세요.') : null,
       h('details', { class: 'prompt-details', open: ui.plan.showPrompt, ontoggle: function (e) { ui.plan.showPrompt = e.target.open; } }, h('summary', null, '프롬프트 보기 (' + info.prompt.length + '자)'), box),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { copyText(info.prompt); } }, '프롬프트 복사'), send),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-primary', id: 'copyPrompt', onclick: function () { copyText(info.prompt); } }, '프롬프트 복사 → ' + target.name.replace(/ \(.*\)$/, '') + ' 에 붙여 넣기')),
+      h('details', { class: 'prompt-details' }, h('summary', null, '(선택) 사내 AI 서버로 바로 보내기 — 설정에 OpenAI 호환 주소를 적은 경우만'), h('div', { class: 'btn-row' }, send)),
       field('AI 답', ans),
       h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: readAnswer }, '답 읽기'), ui.plan.parsed ? h('button', { type: 'button', class: 'btn', onclick: function () { ui.plan.parsed = null; ui.plan.aiText = ''; render(); } }, '답 지우기') : null),
       preview);
@@ -1128,7 +1162,7 @@
   function openDrawer(s, id) {
     var plan = planOf(s);
     var orig = id ? plan.rows.filter(function (r) { return r.id === id; })[0] : null;
-    var r = orig ? JSON.parse(JSON.stringify(orig)) : L.makeRow({ supplier: s, type: (plan.rows[0] || {}).type || '', action: '', dept: '부품품질팀', planStart: plan.baseDate, planEnd: L.addDays(plan.baseDate, 13), source: 'manual' });
+    var r = orig ? JSON.parse(JSON.stringify(orig)) : L.makeRow({ supplier: s, type: (plan.rows[0] || {}).type || '', action: '', dept: db.depts[0] || '품질', planStart: plan.baseDate, planEnd: L.addDays(plan.baseDate, 13), source: 'manual' });
     drawerLast = document.activeElement;
     document.getElementById('drawerTitle').textContent = orig ? '개선활동 — 계획·실적 입력' : '개선활동 추가';
     drawerBody.textContent = '';
@@ -1137,6 +1171,8 @@
     var dept = h('input', { value: r.dept, list: 'dl-depts' });
     var owner = h('input', { value: r.owner, placeholder: '예: 홍길동 책임' });
     var ps = dateInput(r.planStart), pe = dateInput(r.planEnd), as = dateInput(r.actStart), ae = dateInput(r.actEnd);
+    var pg = h('input', { type: 'number', min: '0', max: '100', step: '5', value: r.progress === '' ? '' : String(r.progress), inputmode: 'numeric', placeholder: '0~100' });
+    var phaseNote = h('small', { class: 'hint' });
     var note = h('textarea', { rows: '2' }); note.value = r.note;
     var status = r.status;
     var seg = h('div', { class: 'status-seg', role: 'radiogroup', 'aria-label': '실적 상태' });
@@ -1149,12 +1185,16 @@
           drawSeg();
         } }, L.STATUS[k]));
       });
+      var ph = L.phaseOf({ status: status, planStart: ps.value, planEnd: pe.value, actStart: as.value }, today());
+      phaseNote.textContent = '지금 진행상태: ' + L.PHASE[ph] + (status === 'open' ? ' — 미완료는 날짜로 정해집니다(개선 시작~마감 사이 = 진행 중, 마감이 지나면 지연, 시작 전 = 예정)' : '');
     }
     drawSeg();
+    [ps, pe, as].forEach(function (x) { x.addEventListener('change', drawSeg); });
     var errBox = h('div', { 'aria-live': 'polite' });
     function collect() {
-      return Object.assign(r, { type: typeIn.value.trim() || '기타', action: act.value.trim(), dept: dept.value.trim() || '부품품질팀', owner: owner.value.trim(),
-        planStart: ps.value, planEnd: pe.value, actStart: as.value, actEnd: ae.value, status: status, note: note.value.trim() });
+      var pv = pg.value.trim() === '' ? '' : L.cleanProgress(pg.value);
+      return Object.assign(r, { type: typeIn.value.trim() || '기타', action: act.value.trim(), dept: dept.value.trim() || db.depts[0] || '품질', owner: owner.value.trim(),
+        planStart: ps.value, planEnd: pe.value, actStart: as.value, actEnd: ae.value, progress: pv == null ? pg.value : pv, status: status, note: note.value.trim() });
     }
     function doSave() {
       var x = collect(), errs = L.checkPlanRow(x);
@@ -1165,12 +1205,12 @@
     }
     add(drawerBody, [
       datalist('dl-types', L.typeNames(db.types)), datalist('dl-depts', db.depts),
-      h('p', { class: 'note' }, s + (orig && orig.source !== 'manual' ? ' · ' + (orig.source === 'ai' ? 'AI 답에서 온 행' : '기본 대책에서 온 행') : '')),
+      h('p', { class: 'note' }, s + (orig && orig.source !== 'manual' ? ' · ' + L.sourceText(orig) + '에서 온 행' : '') + (orig && orig.replyAt ? ' · 협력사 회신 반영 ' + orig.replyAt.replace('T', ' ').slice(0, 16) : '')),
       h('h3', null, '계획'),
-      field('불량유형', typeIn), field('개선대책', act), h('div', { class: 'form-grid' }, field('담당부서', dept), field('담당자', owner), field('계획 시작', ps), field('계획 완료', pe)),
+      field('불량유형', typeIn), field('개선대책', act), h('div', { class: 'form-grid' }, field('담당부서(협력사 내부)', dept), field('담당자', owner), field('개선 시작(계획)', ps), field('개선 마감(계획)', pe)),
       h('h3', null, '실적'),
-      h('div', { class: 'form-grid' }, field('실적 시작', as), field('실적 완료', ae)),
-      h('div', { class: 'field' }, h('span', null, '실적 상태'), seg),
+      h('div', { class: 'form-grid' }, field('실적 시작', as), field('실적 완료', ae), field('진행률(%)', pg)),
+      h('div', { class: 'field' }, h('span', null, '실적 상태'), seg, phaseNote),
       field('비고(근거·메모)', note),
       errBox,
       h('div', { class: 'btn-row drawer-actions' },
@@ -1187,8 +1227,10 @@
 
   // ══ 추진현황 ═══════════════════════════════════════════════
   function renderProgress(main) {
-    main.appendChild(pageHead('추진현황', '모든 협력사의 개선활동을 상태별로 봅니다. 행을 누르면 담당자가 실적과 상태를 적을 수 있습니다.'));
+    main.appendChild(pageHead('추진현황', '모든 협력사의 개선과제를 진행상태(진행 중 · 완료 · 지연 · 예정 · 보류)로 봅니다. 행을 누르면 실적과 상태를 적을 수 있습니다.'));
     var sups = Object.keys(db.plans).filter(function (s) { return db.plans[s].rows.length; }).sort();
+    var arg = routeArg();
+    if (arg && L.PHASE[arg]) { ui.prog.phase = arg; history.replaceState(null, '', '#/progress'); }
     if (!sups.length) {
       main.appendChild(h('section', { class: 'card' }, h('p', null, '아직 Master Plan 이 없습니다.'), h('a', { class: 'btn btn-primary', href: '#/plan' }, 'MASTER PLAN 으로')));
       return;
@@ -1197,47 +1239,40 @@
     if (st.supplier && sups.indexOf(st.supplier) < 0) st.supplier = '';
     var sup = select([['', '전체 협력사']].concat(sups.map(function (s) { return [s, s]; })), st.supplier, { 'aria-label': '협력사' });
     sup.addEventListener('change', function () { st.supplier = sup.value; render(); });
-    var ss = select([['', '전체 상태'], ['done', '완료'], ['open', '미완료'], ['hold', '보류']], st.status, { 'aria-label': '상태' });
-    ss.addEventListener('change', function () { st.status = ss.value; render(); });
-    var od = h('input', { type: 'checkbox', checked: st.overdue, onchange: function (e) { st.overdue = e.target.checked; render(); } });
-    main.appendChild(h('section', { class: 'card' }, h('div', { class: 'filters' }, field('협력사', sup), field('상태', ss), h('label', { class: 'check' }, od, '계획일 지난 미완료만'))));
+    var ss = select([['', '전체 진행상태']].concat(L.PHASE_ORDER.map(function (k) { return [k, L.PHASE[k]]; })), st.phase, { 'aria-label': '진행상태' });
+    ss.addEventListener('change', function () { st.phase = ss.value; render(); });
+    main.appendChild(h('section', { class: 'card' }, h('div', { class: 'filters' }, field('협력사', sup), field('진행상태', ss))));
 
     var rows = [];
     sups.forEach(function (s) { if (!st.supplier || st.supplier === s) rows = rows.concat(db.plans[s].rows); });
     var ps = L.planStats(rows, t);
-    main.appendChild(h('section', { class: 'dkpis six' },
-      kpi('전체 개선활동', 'list', ps.total, '건'),
-      kpi('완료', 'check', ps.done, '건', '완료율 ' + ps.rate + '%', 'ok'),
-      kpi('미완료', 'clock', ps.open, '건', null, 'open'),
-      kpi('보류', 'pause', ps.hold, '건', null, 'hold'),
-      kpi('지연', 'alert', ps.overdue, '건', '계획 완료일이 지난 미완료', ps.overdue ? 'bad' : ''),
-      kpi('추진 기간', 'cal', ps.days, '일', ps.start ? ps.start + ' ~ ' + ps.end : '')));
+    main.appendChild(panel('개선 MASTER PLAN 현황 — 기준일 ' + t, null, phaseTiles(ps), 'p-tiles'));
 
     var tb = h('tbody');
     sups.forEach(function (s) {
       var p = db.plans[s], x = L.planStats(p.rows, t);
       tb.appendChild(h('tr', null, h('th', { scope: 'row' }, h('a', { href: '#/plan/' + encodeURIComponent(s) }, s)), h('td', null, L.planStateText(p)), h('td', { class: 'stack-cell' }, stackBar(x)),
-        h('td', { class: 'num' }, x.done), h('td', { class: 'num' }, x.open), h('td', { class: 'num' }, x.hold), h('td', { class: 'num' }, x.overdue ? h('span', { class: 'late' }, x.overdue) : '0'), h('td', { class: 'nw' }, x.start ? x.start + ' ~ ' + x.end : '')));
+        h('td', { class: 'num' }, x.total), h('td', { class: 'num' }, x.doing), h('td', { class: 'num' }, x.done), h('td', { class: 'num' }, x.late ? h('span', { class: 'late' }, String(x.late)) : '0'), h('td', { class: 'num' }, x.planned), h('td', { class: 'num' }, x.hold), h('td', { class: 'num' }, x.rate + '%')));
     });
     main.appendChild(h('section', { class: 'card' }, h('h2', null, '협력사별'), h('div', { class: 'table-wrap' }, h('table', { class: 'list' },
-      h('thead', null, h('tr', null, ['협력사', '계획 상태', '진행', '완료', '미완료', '보류', '지연', '기간'].map(function (x) { return h('th', null, x); }))), tb)), legend()));
+      h('thead', null, h('tr', null, ['협력사', '계획 상태', '진행', '전체', '진행 중', '완료', '지연', '예정', '보류', '완료율'].map(function (x) { return h('th', null, x); }))), tb)), legend()));
 
-    var shown = rows.filter(function (r) { return (!st.status || r.status === st.status) && (!st.overdue || L.isOverdue(r, t)); })
+    var shown = rows.filter(function (r) { return !st.phase || L.phaseOf(r, t) === st.phase; })
       .sort(function (a, b) { return (a.planEnd || '9') < (b.planEnd || '9') ? -1 : (a.planEnd || '9') > (b.planEnd || '9') ? 1 : 0; });
-    main.appendChild(ganttCard(shown, { title: '개선활동 ' + shown.length + '건', scaleKey: st, showSupplier: true, onRow: function (r) { openDrawer(r.supplier, r.id); } }));
+    main.appendChild(ganttCard(shown, { title: '개선활동 ' + shown.length + '건' + (st.phase ? ' (' + L.PHASE[st.phase] + ')' : ''), scaleKey: st, showSupplier: true, onRow: function (r) { openDrawer(r.supplier, r.id); } }));
   }
 
-  // ══ 보고서 출력 ════════════════════════════════════════════
-  function reportCtx(list) { return { suppliers: list, records: all(), plans: db.plans, rules: db.rules, today: today(), types: db.types }; }
+  // ══ Excel 추출 (보고서 출력) — 「불량목록」·「MASTER PLAN」 두 시트 ═════════════════════
+  function reportCtx(list) { return { suppliers: list, records: all(), plans: db.plans, rules: db.rules, today: today(), types: db.types, depts: db.depts }; }
   function downloadReport(list) {
     var book = L.reportBook(reportCtx(list));
-    var name = 'MasterPlan_보고서_' + (list.length === 1 ? list[0].replace(/\s+/g, '') : '전체') + tag() + '_' + today() + '.xlsx';
+    var name = 'MasterPlan_' + (list.length === 1 ? list[0].replace(/\s+/g, '') : '전체') + tag() + '_' + today() + '.xlsx';
     writeXlsx(name, book.sheets, book.meta);
-    toast(name + ' 을 내려받았습니다.');
+    toast(name + ' 을 내려받았습니다. 협력사에 보내고, 회신 파일은 「진행사항 업로드」에서 올립니다.');
   }
   function renderReport(main) {
     if (!db.records.length) { emptyNotice(main, '보고서 출력'); return; }
-    main.appendChild(pageHead('보고서 출력', '화면에 보이는 불량 목록·유형별/협력사별 집계·Master Plan·간트 일정을 같은 모양의 Excel 로 내보냅니다(머리글 굵게·열 폭·날짜 형식·상태 색).'));
+    main.appendChild(pageHead('보고서 출력 · Excel 추출', 'Excel 은 「불량목록」과 「MASTER PLAN」 두 시트만 담습니다. MASTER PLAN 시트는 협력사가 노란 칸을 고쳐 회신하는 양식이고, 회신 파일은 「진행사항 업로드」에서 다시 올립니다.'));
     var sups = suppliers();
     var st = ui.rep;
     if (st.supplier && sups.indexOf(st.supplier) < 0) st.supplier = '';
@@ -1247,47 +1282,159 @@
     var sheets = L.reportSheets(reportCtx(list));
     var noPlan = list.filter(function (s) { return !db.plans[s] || !db.plans[s].rows.length; });
     var unconfirmed = list.filter(function (s) { return db.plans[s] && db.plans[s].rows.length && (!L.lastConfirmed(db.plans[s]) || L.planChangedSince(db.plans[s])); });
+    var nPlan = sheets[L.SHEET_PLAN].length - 5;
     main.appendChild(h('section', { class: 'card' },
-      h('div', { class: 'filters' }, field('협력사', sel)),
-      unconfirmed.length ? h('p', { class: 'alert warn' }, '확정하지 않았거나 확정 뒤 계획을 바꾼 협력사: ' + unconfirmed.join(', ') + ' — 보고서의 「계획 상태」에 그대로 적힙니다.') : null,
-      noPlan.length ? h('p', { class: 'alert info' }, 'Master Plan 이 아직 없는 협력사: ' + noPlan.join(', ') + ' — 불량 목록·집계에는 들어가고 Master Plan·간트에는 빠집니다.') : null,
-      h('div', { class: 'table-wrap' }, h('table', { class: 'list sheets' }, h('thead', null, h('tr', null, h('th', null, '시트'), h('th', null, '화면'), h('th', null, '내용'), h('th', { class: 'num' }, '행'))),
-        h('tbody', null, [['요약', '대시보드·추진현황', '협력사별 분석 기간·불량 건수·개선 필요 항목·완료/미완료/보류·계획 상태'], ['불량 목록', '불량 등록', '발생일자·협력사·품번·품명·불량유형·내용·수량·조치 (거르기·틀 고정)'], ['유형별·협력사별 집계', '불량 분석', '불량유형 파레토 · 협력사별 건수 · 협력사×유형 교차표 · 개선 필요 항목'], ['Master Plan', 'MASTER PLAN', '개선활동별 대책·담당·계획·실적·상태(상태 색)'], ['간트 일정', 'MASTER PLAN 간트', '주차 칸 — ○ 계획(연한 파랑) · ● 실적(녹색 완료·주황 미완료·보라 보류)'], ['확정 이력', '계획 확정', '확정 버전·일시']].map(function (x) {
-          return h('tr', null, h('td', { class: 'nw' }, x[0]), h('td', { class: 'nw' }, x[1]), h('td', null, x[2]), h('td', { class: 'num' }, Math.max(0, sheets[x[0]].length - (x[0] === '간트 일정' ? 4 : 1))));
-        })))),
+      h('div', { class: 'filters' }, field('협력사', sel, '협력사에 보낼 때는 그 협력사 하나를 고르세요')),
+      unconfirmed.length ? h('p', { class: 'alert warn' }, '확정하지 않았거나 확정 뒤 계획을 바꾼 협력사: ' + unconfirmed.join(', ') + ' — MASTER PLAN 시트 위쪽 「계획 상태」에 그대로 적힙니다.') : null,
+      noPlan.length ? h('p', { class: 'alert info' }, 'Master Plan 이 아직 없는 협력사: ' + noPlan.join(', ') + ' — 불량목록에는 들어가고 MASTER PLAN 에는 빠집니다.') : null,
+      h('div', { class: 'table-wrap' }, h('table', { class: 'list sheets' }, h('thead', null, h('tr', null, h('th', null, '시트'), h('th', null, '내용'), h('th', { class: 'num' }, '행'))),
+        h('tbody', null,
+          h('tr', null, h('td', { class: 'nw' }, L.SHEET_LIST), h('td', null, '발생일자 · 협력사 · 품번 · 품명 · 불량유형 · 내용 · 수량 · 조치 (거르기 · 틀 고정)'), h('td', { class: 'num' }, sheets[L.SHEET_LIST].length - 1)),
+          h('tr', null, h('td', { class: 'nw' }, L.SHEET_PLAN), h('td', null, '현황(전체 · 진행 중 · 완료 · 지연 · 예정 · 보류) + 개선대책 · 담당부서 · 담당자 · 개선 시작/마감 · 실적 · 진행률 · 진행상태(색) · 비고. 협력사가 고치는 칸은 노란 머리, 진행상태·담당부서는 고르기 목록. 숨긴 ID·기준 칸으로 회신을 맞춥니다'), h('td', { class: 'num' }, Math.max(0, nPlan)))))),
       h('div', { class: 'btn-row', style: 'margin-top:14px' },
-        h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { downloadReport(list); } }, icon('down'), 'Excel 보고서(.xlsx) 다운로드'),
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: function () { downloadReport(list); } }, icon('down'), 'Excel 추출 (.xlsx)'),
+        h('a', { class: 'btn', href: '#/reply' }, icon('redo'), '회신 파일 올리기'),
         h('button', { type: 'button', class: 'btn', onclick: function () { window.print(); } }, '인쇄 / PDF'))));
     // 미리보기(인쇄에도 씀)
-    var pv = h('section', { class: 'card report-preview' }, h('h2', null, '협력사 공정불량 분석 및 품질개선 Master Plan 보고서'), h('p', { class: 'note' }, '작성일 ' + today()));
+    var pv = h('section', { class: 'card report-preview' }, h('h2', null, '협력사 공정불량 개선 MASTER PLAN'), h('p', { class: 'note' }, '기준일 ' + today()));
     list.forEach(function (s) {
       var p = db.plans[s] || { rows: [], confirmed: [] }, an = planAnalysis(s, db.plans[s]), x = L.planStats(p.rows, today());
       if (!p.rows.length) { pv.appendChild(h('h3', null, s + ' — Master Plan 없음')); pv.appendChild(h('p', null, '분석 기간 ' + an.from + ' ~ ' + an.to + ' · 공정불량 ' + an.total + '건 · 개선 필요 항목 ' + an.issues.length + '건')); return; }
       pv.appendChild(h('h3', null, s + ' — ' + L.planStateText(p)));
-      pv.appendChild(h('p', null, '분석 기간 ' + an.from + ' ~ ' + an.to + ' · 공정불량 ' + an.total + '건 · 개선 필요 항목 ' + an.issues.length + '건 · 개선활동 ' + x.total + '건(완료 ' + x.done + ' · 미완료 ' + x.open + ' · 보류 ' + x.hold + (x.overdue ? ' · 지연 ' + x.overdue : '') + ')'));
+      pv.appendChild(h('p', null, '분석 기간 ' + an.from + ' ~ ' + an.to + ' · 공정불량 ' + an.total + '건 · 개선 필요 항목 ' + an.issues.length + '건 · 개선과제 ' + x.total + '건(진행 중 ' + x.doing + ' · 완료 ' + x.done + ' · 지연 ' + x.late + ' · 예정 ' + x.planned + ' · 보류 ' + x.hold + ')'));
       if (p.aiSummary) pv.appendChild(h('p', { class: 'note' }, 'AI 요약(검토 필요): ' + p.aiSummary));
       pv.appendChild(h('div', { class: 'table-wrap' }, h('table', { class: 'list' },
-        h('thead', null, h('tr', null, ['No', '불량유형', '개선대책', '담당부서', '담당자', '계획', '실적', '상태'].map(function (c) { return h('th', null, c); }))),
+        h('thead', null, h('tr', null, ['No', '불량유형', '개선대책', '담당부서', '담당자', '개선 시작~마감', '실적', '진행률', '진행상태'].map(function (c) { return h('th', null, c); }))),
         h('tbody', null, p.rows.map(function (r, i) {
+          var pr = L.progressOf(r);
           return h('tr', null, h('td', { class: 'num' }, i + 1), h('td', { class: 'nw' }, r.type), h('td', { class: 'wide' }, r.action), h('td', { class: 'nw' }, r.dept), h('td', null, r.owner),
-            h('td', { class: 'nw' }, (r.planStart || '') + ' ~ ' + (r.planEnd || '')), h('td', { class: 'nw' }, r.actStart ? r.actStart + ' ~ ' + (r.actEnd || '') : ''), h('td', null, statusPill(r.status, L.isOverdue(r, today()))));
+            h('td', { class: 'nw' }, (r.planStart || '') + ' ~ ' + (r.planEnd || '')), h('td', { class: 'nw' }, r.actStart ? r.actStart + ' ~ ' + (r.actEnd || '') : ''), h('td', { class: 'num' }, pr === '' ? '' : pr + '%'), h('td', null, statusPill(r)));
         })))));
     });
     main.appendChild(pv);
   }
 
+  // ══ 진행사항 업로드 — 협력사가 고쳐 회신한 MASTER PLAN 엑셀 → 바뀐 칸만 반영 · 이력 ═════════
+  function renderReply(main) {
+    var st = ui.reply;
+    main.appendChild(pageHead('진행사항 업로드', '협력사가 고쳐 회신한 Excel(이 도구에서 추출한 MASTER PLAN 시트)을 올리면, 숨긴 ID 칸으로 행을 맞춰 바뀐 칸만 미리 보여 주고 반영합니다. 파일은 서버로 보내지 않고 이 브라우저에서만 읽습니다.'));
+    var input = h('input', { type: 'file', accept: '.xlsx,.xls', id: 'replyFile', onchange: function (e) { var f = e.target.files[0]; e.target.value = ''; if (f) readReply(f); } });
+    var drop = h('label', { class: 'drop' }, icon('down', 'drop-ico'), h('strong', null, '회신 Excel 고르기'), h('span', { class: 'note' }, '.xlsx — 여기로 끌어 놓아도 됩니다'), input);
+    drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', function () { drop.classList.remove('over'); });
+    drop.addEventListener('drop', function (e) { e.preventDefault(); drop.classList.remove('over'); var f = e.dataTransfer.files[0]; if (f) readReply(f); });
+    main.appendChild(h('section', { class: 'card' },
+      h('h2', null, '1. 회신 파일 올리기'),
+      h('ol', { class: 'steps' },
+        h('li', null, '「보고서 출력 · Excel 추출」에서 협력사 하나를 골라 내려받아 협력사에 보냅니다.'),
+        h('li', null, '협력사는 MASTER PLAN 시트의 노란 칸(개선대책 · 담당부서 · 담당자 · 개선 시작/마감 · 실적 · 진행률 · 진행상태 · 비고)을 고쳐 회신합니다. 새 활동은 표 아래 빈 줄에 ID 없이 적습니다.'),
+        h('li', null, '회신 파일을 여기에 올리고, 바뀐 내용을 확인한 뒤 「반영」합니다. 같은 파일을 다시 올려도 두 번 반영되지 않습니다.')),
+      drop));
+    if (st.error) main.appendChild(h('p', { class: 'alert warn' }, st.error));
+    if (st.diff) main.appendChild(replyPreview());
+    main.appendChild(replyHistory());
+  }
+  function readReply(f) {
+    var st = ui.reply;
+    f.arrayBuffer().then(function (buf) {
+      var u8 = new Uint8Array(buf), wb = XLSX.read(u8, { type: 'array' });
+      var name = wb.SheetNames.indexOf(L.SHEET_PLAN) >= 0 ? L.SHEET_PLAN : null, parsed = null;
+      (name ? [name] : wb.SheetNames).some(function (n) {
+        var p = L.parseProgressSheet(XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }), db.types);
+        if (p.ok) { parsed = p; parsed.sheet = n; return true; }
+        if (!parsed) parsed = p;
+        return false;
+      });
+      st.file = { name: f.name, size: f.size, hash: L.fingerprint(u8) };
+      st.take = {};
+      if (!parsed || !parsed.ok) { st.parsed = null; st.diff = null; st.error = f.name + ' — ' + (parsed ? parsed.error : '시트를 읽지 못했습니다.'); render(); return; }
+      st.error = ''; st.parsed = parsed;
+      st.diff = L.diffProgress(db.plans, parsed, { types: db.types, knownSuppliers: suppliers() });
+      render();
+      var c = st.diff.counts;
+      toast(c.changed + c.new ? '바뀐 행 ' + c.changed + '건 · 새 활동 ' + c.new + '건을 찾았습니다. 확인 후 「반영」하세요.' : '이 파일에는 반영할 것이 없습니다(이미 반영했거나 바뀐 칸 없음).');
+    }).catch(function (e) { st.error = f.name + ' — 읽지 못했습니다 (' + (e && e.message || e) + ')'; st.diff = null; render(); });
+  }
+  function replyPreview() {
+    var st = ui.reply, d = st.diff, c = d.counts;
+    var by = h('input', { value: db.replyBy || '', placeholder: '예: 품질담당 이준호', autocomplete: 'off', 'aria-label': '반영한 사람' });
+    by.addEventListener('change', function () { db.replyBy = by.value.trim(); save(); });
+    var prev = (db.updates || []).filter(function (u) { return u.hash === st.file.hash; }).slice(-1)[0];
+    function chipN(n, label, cls) { return h('span', { class: 'chip ' + (cls || '') }, label + ' ', h('b', null, String(n))); }
+    var tb = h('tbody');
+    d.items.forEach(function (it) {
+      if (it.kind === 'same') return;
+      var body;
+      if (it.kind === 'changed') {
+        body = h('ul', { class: 'diff' }, it.changes.map(function (x) { return h('li', null, h('b', null, x.label), ' ', h('del', null, String(x.show[0] === '' ? '(빈칸)' : x.show[0])), ' → ', h('ins', null, String(x.show[1] === '' ? '(빈칸)' : x.show[1]))); }),
+          it.conflicts.map(function (x) {
+            var cb = h('input', { type: 'checkbox', checked: !!(st.take[it.line] && st.take[it.line][x.k]), onchange: function (e) { st.take[it.line] = st.take[it.line] || {}; st.take[it.line][x.k] = e.target.checked; } });
+            return h('li', { class: 'conflict' }, h('b', null, x.label + ' — 충돌'), ' 이 도구: ', h('span', null, String(x.show[0] || '(빈칸)')), ' · 회신: ', h('span', null, String(x.show[1] || '(빈칸)')),
+              h('label', { class: 'check' }, cb, '회신 값으로'), h('small', { class: 'note' }, ' (내보낸 뒤 이 도구에서도 고친 칸입니다. 고르지 않으면 이 도구 값을 둡니다)'));
+          }));
+      } else if (it.kind === 'new') body = h('span', null, '새 활동 — ' + [it.vals.type, it.vals.dept, (it.vals.planStart || '') + '~' + (it.vals.planEnd || '')].filter(Boolean).join(' · '));
+      else body = h('span', { class: it.kind === 'invalid' ? 'late' : 'note' }, it.reasons.join(' · '));
+      var badge = { changed: ['바뀜', 'ok'], new: ['새 활동', 'ok'], unknown: ['모르는 행', 'muted'], invalid: ['확인 필요', 'warn'] }[it.kind];
+      tb.appendChild(h('tr', { class: 'reply-' + it.kind }, h('td', { class: 'num' }, it.line), h('td', { class: 'nw' }, h('span', { class: 'badge ' + badge[1] }, badge[0])), h('td', { class: 'nw' }, it.supplier || ''),
+        h('td', { class: 'wide' }, it.action), h('td', null, body)));
+    });
+    var applyN = c.changed + c.new;
+    return h('section', { class: 'card', id: 'replyPreview' },
+      h('div', { class: 'card-head' }, h('h2', null, '2. 바뀐 내용 확인 — ' + st.file.name), st.parsed.sheet ? h('span', { class: 'badge muted' }, '시트 ' + st.parsed.sheet) : null),
+      prev ? h('p', { class: 'alert info' }, '이 파일은 ' + prev.at.replace('T', ' ').slice(0, 16) + ' 에 이미 반영한 파일과 같습니다. 그 뒤 바뀐 것만 다시 계산했습니다.') : null,
+      !st.parsed.hasId ? h('p', { class: 'alert warn' }, '숨긴 ID 칸이 없는 파일입니다. 협력사·개선대책 글로만 행을 맞춥니다.') : null,
+      h('div', { class: 'chips' }, chipN(c.changed, '바뀐 행'), chipN(c.fields, '바뀐 칸'), chipN(c.new, '새 활동'), chipN(c.same, '그대로', 'muted'), chipN(c.conflicts, '충돌', c.conflicts ? 'up' : 'muted'), chipN(c.invalid, '확인 필요', c.invalid ? 'up' : 'muted'), chipN(c.unknown, '모르는 행', 'muted')),
+      tb.children.length ? h('div', { class: 'table-wrap', style: 'margin-top:12px' }, h('table', { class: 'list reply' }, h('thead', null, h('tr', null, ['줄', '구분', '협력사', '개선대책', '바뀐 내용'].map(function (x) { return h('th', null, x); }))), tb))
+        : h('p', null, '바뀐 칸이 없습니다. 이미 반영했거나 협력사가 고친 것이 없습니다.'),
+      d.notInFile.length ? h('p', { class: 'note' }, '이 도구에는 있는데 파일에 없는 활동 ' + d.notInFile.length + '건 — 지우지 않고 그대로 둡니다.') : null,
+      c.invalid ? h('p', { class: 'note' }, '「확인 필요」 줄은 반영하지 않습니다. 협력사에 고쳐 달라고 하거나 엑셀에서 고친 뒤 다시 올리세요.') : null,
+      h('div', { class: 'form-grid', style: 'margin-top:12px' }, field('반영한 사람', by, '이력에 남습니다(선택)')),
+      h('div', { class: 'btn-row', style: 'margin-top:10px' },
+        h('button', { type: 'button', class: 'btn btn-primary', id: 'replyApply', disabled: !applyN && !c.conflicts, onclick: applyReply }, applyN ? '반영 (' + c.changed + '행 · 새 활동 ' + c.new + '건)' : '반영할 것 없음'),
+        h('button', { type: 'button', class: 'btn', onclick: function () { ui.reply = { file: null, parsed: null, diff: null, take: {}, error: '' }; render(); } }, '그만두기')));
+  }
+  function applyReply() {
+    var st = ui.reply, at = nowIso();
+    db.replyBy = (document.querySelector('#replyPreview input[aria-label="반영한 사람"]') || {}).value || db.replyBy || '';
+    var res = L.applyProgress(db.plans, st.diff, { take: st.take, at: at, today: today() });
+    var c = st.diff.counts;
+    db.updates = (db.updates || []).concat([{ at: at, file: st.file.name, hash: st.file.hash, by: db.replyBy.trim(), suppliers: st.diff.suppliers, changed: res.changed, fields: res.fields, added: res.added,
+      conflicts: c.conflicts, invalid: c.invalid, unknown: c.unknown, skipped: res.skipped, details: res.details.slice(0, 200) }]).slice(-200);
+    save();
+    ui.reply = { file: null, parsed: null, diff: null, take: {}, error: '' };
+    render();
+    toast('반영했습니다 — 바뀐 행 ' + res.changed + '건(' + res.fields + '칸) · 새 활동 ' + res.added + '건' + (res.skipped ? ' · 건너뜀 ' + res.skipped + '건' : '') + '.');
+  }
+  function replyHistory() {
+    var list = (db.updates || []).slice().reverse();
+    var card = h('section', { class: 'card', id: 'replyHistory' }, h('h2', null, '반영 이력 ' + list.length + '건'));
+    if (!list.length) { card.appendChild(h('p', { class: 'note' }, '아직 반영한 회신 파일이 없습니다.')); return card; }
+    card.appendChild(h('div', { class: 'table-wrap' }, h('table', { class: 'list' },
+      h('thead', null, h('tr', null, ['반영 일시', '파일', '협력사', '반영한 사람', '바뀐 행', '바뀐 칸', '새 활동', '충돌', '확인 필요', '내용'].map(function (x) { return h('th', null, x); }))),
+      h('tbody', null, list.map(function (u) {
+        return h('tr', null, h('td', { class: 'nw' }, u.at.replace('T', ' ').slice(0, 16)), h('td', null, u.file), h('td', null, (u.suppliers || []).join(', ')), h('td', null, u.by || ''),
+          h('td', { class: 'num' }, u.changed), h('td', { class: 'num' }, u.fields), h('td', { class: 'num' }, u.added), h('td', { class: 'num' }, u.conflicts || 0), h('td', { class: 'num' }, u.invalid || 0),
+          h('td', null, (u.details || []).length ? h('details', null, h('summary', null, (u.details || []).length + '행'), h('ul', { class: 'diff' }, u.details.map(function (d) {
+            return h('li', null, h('b', null, d.supplier + ' · ' + d.action), ' — ', d.changes.map(function (c) { return c[0] + ': ' + (c[1] === '' ? '(빈칸)' : c[1]) + ' → ' + c[2]; }).join(' / '));
+          }))) : ''));
+      })))));
+    card.appendChild(h('p', { class: 'note' }, '이력은 이 브라우저와 JSON 백업에 함께 남습니다.'));
+    return card;
+  }
+
   // ══ 설정 ═══════════════════════════════════════════════════
   function renderSettings(main) {
-    main.appendChild(pageHead('설정', '불량유형 8종의 키워드·기본 대책, 담당부서, 개선 필요 항목 기준, 사내망 사용, AI 연결(선택), 데이터 백업'));
+    main.appendChild(pageHead('설정', '불량유형 10종의 키워드·기본 대책, 담당부서, 개선 필요 항목 기준, 사내망·HTML 파일로 쓰기, AI 연결(선택), 데이터 백업'));
+    main.appendChild(singleFileCard());
     main.appendChild(dictCard());
     var deptBox = h('textarea', { rows: '2' }); deptBox.value = db.depts.join(', ');
-    main.appendChild(h('section', { class: 'card' }, h('h2', null, '담당부서 목록'),
-      h('p', { class: 'note' }, '쉼표로 나눕니다. 오른쪽 칸의 담당부서 고르기와 AI 프롬프트에 쓰입니다. 실제 부서 목록을 받으면 바꿉니다(가정).'),
+    main.appendChild(h('section', { class: 'card', id: 'deptCard' }, h('h2', null, '담당부서 목록 (협력사 내부 담당부서)'),
+      h('p', { class: 'note' }, '협력사 안에서 개선활동을 맡을 부서입니다. 기본 = 품질 · 생산기술 · 영업 · 설계 · 구매. 쉼표로 나누어 더하거나 고칠 수 있고, 오른쪽 칸의 담당부서 고르기 · Excel 의 고르기 목록 · AI 프롬프트에 쓰입니다.'),
       field('담당부서', deptBox),
       h('div', { class: 'btn-row', style: 'margin-top:10px' }, h('button', { type: 'button', class: 'btn btn-primary', onclick: function () {
         var d = L.parseKeywords(deptBox.value); if (!d.length) { toast('부서를 하나 이상 적어 주세요.', true); return; }
         db.depts = d; save(); toast('저장했습니다.');
-      } }, '저장'))));
+      } }, '저장'), h('button', { type: 'button', class: 'btn', onclick: function () { db.depts = L.DEFAULT_DEPTS.slice(); save(); render(); toast('기본 부서(품질 · 생산기술 · 영업 · 설계 · 구매)로 되돌렸습니다.'); } }, '기본값으로'))));
     main.appendChild(rulesCard());
     var al = db.aliases || { suppliers: {}, parts: {} };
     main.appendChild(h('section', { class: 'card' }, h('h2', null, 'AI 프롬프트 가리기'),
@@ -1296,10 +1443,10 @@
     main.appendChild(window.AIPanel.settingsCard({ toast: toast }));
     main.appendChild(h('section', { class: 'card' }, h('h2', null, '사내망에서 쓰기'),
       h('ul', null,
-        h('li', null, '이 도구는 외부 서버·인터넷을 부르지 않습니다. 엑셀 읽기·쓰기(SheetJS)도 폴더 안 vendor/ 파일을 씁니다.'),
-        h('li', null, '폴더를 통째로 사내 공유 드라이브나 사내 웹서버에 두고 index.html 을 열면 됩니다. 내 PC 에서 index.html 을 더블클릭해도 동작합니다.'),
+        h('li', null, '이 도구는 외부 서버·인터넷을 부르지 않습니다. 엑셀 읽기·쓰기(SheetJS)도 도구 안에 들어 있습니다.'),
+        h('li', null, '가장 쉬운 방법은 위 「HTML 파일로 받기」 한 파일입니다. 사내 PC 에 저장해 두고 더블클릭하면 인터넷 없이 열립니다.'),
         h('li', null, '데이터는 각 PC 의 브라우저 안에만 저장됩니다. 다른 사람과 나누거나 PC 를 바꿀 때는 「백업 · 복원」의 JSON·엑셀 파일을 사내 공유 폴더로 주고받으세요.'),
-        h('li', null, 'AI 는 선택입니다. 사내에서 쓰도록 허용된 AI 가 있을 때만 아래 「AI 연결 설정」에 그 주소를 적으세요. 없으면 Master Plan 은 규칙(기본 대책)으로 만듭니다.'))));
+        h('li', null, 'AI 는 API 키 없이 씁니다 — MASTER PLAN 의 프롬프트를 복사해 Copilot(사내 허용)이나 임시 채팅의 ChatGPT · Claude · Gemini 에 붙여 넣고, 답을 다시 붙여 넣습니다. 아래 「AI 연결 설정」은 사내 AI 서버가 있을 때만 쓰는 선택 기능입니다.'))));
     main.appendChild(backupCard());
   }
   function dictCard() {
@@ -1349,7 +1496,7 @@
       return true;
     }
     return h('section', { class: 'card' }, h('h2', null, '불량유형 키워드 사전 · 기본 대책'),
-      h('p', { class: 'note' }, '불량유형 8종은 부품품질팀이 정한 분류입니다(위치/치수 · 간섭/정렬 · 이종/누락 · 용접불량 · 누유/누수 · 미조임 · 성능이상 · 기타). 등록할 때 유형을 고르지 않았거나 붙여 넣은 표에 유형 칸이 없으면, 내용에 든 키워드로 나눕니다. 키워드와 기본 대책(Master Plan 초안에 들어감)은 가정이니 현장 표현에 맞게 고쳐 주세요.'),
+      h('p', { class: 'note' }, '불량유형 10종은 부품품질팀이 정한 분류입니다(위치/치수 · 간섭/정렬 · 이종/누락 · 용접불량 · 누유/누수 · 미조임 · 성능이상 · 도장/외관불량 · 녹/발청 · 기타). 등록할 때 유형을 고르지 않았거나 붙여 넣은 표에 유형 칸이 없으면, 내용에 든 키워드로 나눕니다. 키워드와 기본 대책(Master Plan 초안에 들어감)은 가정이니 현장 표현에 맞게 고쳐 주세요.'),
       datalist('dl-depts2', db.depts),
       list,
       h('div', { class: 'btn-row', style: 'margin-top:12px' },
@@ -1360,26 +1507,35 @@
           db.types.push({ name: n, dept: '협력사', keywords: [], actions: [] }); save(); render();
         } }, '유형 더하기'),
         h('button', { type: 'button', class: 'btn btn-danger', onclick: function () {
-          confirmBox('기본 사전으로 되돌리기', '불량유형 사전(8종)과 기본 대책을 처음 값으로 되돌립니다. 직접 더한 키워드·유형은 사라집니다.', '되돌리기', function () { db.types = L.defaultTypes(); save(); render(); }, true);
+          confirmBox('기본 사전으로 되돌리기', '불량유형 사전(10종)과 기본 대책을 처음 값으로 되돌립니다. 직접 더한 키워드·유형은 사라집니다.', '되돌리기', function () { db.types = L.defaultTypes(); save(); render(); }, true);
         } }, '기본값으로')));
   }
   function rulesCard() {
     var r = db.rules, ins = {};
-    function num(k, label, hint) { ins[k] = h('input', { type: 'number', min: '1', value: String(r[k]), inputmode: 'numeric' }); return field(label, ins[k], hint); }
-    return h('section', { class: 'card' }, h('h2', null, '개선 필요 항목 기준'),
-      h('p', { class: 'note' }, '협력사 × 불량유형마다 셋 중 하나라도 걸리면 개선 필요 항목으로 올립니다. 시작값은 가정이며, 부품품질팀 기준을 받으면 바꿉니다.'),
-      h('div', { class: 'form-grid three' },
-        num('repeatMin', '반복 발생 — 기간 안 건수 이상'),
-        num('partRepeatMin', '반복 품번 — 같은 품번 건수 이상'),
-        num('trendMonths', '증가 추세 — 비교 기간(개월)', '최근 N개월과 그 직전 N개월을 비교'),
-        num('trendRate', '증가 추세 — 늘어난 비율(%) 이상'),
-        num('trendMin', '증가 추세 — 최근 기간 최소 건수')),
+    function num(k, label, hint, min) { ins[k] = h('input', { type: 'number', min: String(min || 1), value: String(r[k]), inputmode: 'numeric' }); return field(label, ins[k], hint); }
+    return h('section', { class: 'card', id: 'rulesCard' }, h('h2', null, '개선 필요 항목 기준'),
+      h('p', { class: 'note' }, '불량이 1건이라도 개선 대상입니다. 그 가운데 아래 두 경우를 우선 개선 항목으로 올립니다(2026-10-27 부품품질팀 기준): ① 협력사마다 불량유형 WORST 1·2·3 ② 같은 품번 2건 이상.'),
+      h('div', { class: 'form-grid' },
+        num('worstN', '① 불량유형 WORST — 협력사마다 몇 위까지', '기본 3 (WORST 1·2·3)'),
+        num('partRepeatMin', '② 동일품번 — 같은 품번 몇 건 이상', '기본 2', 2)),
       h('div', { class: 'btn-row', style: 'margin-top:10px' },
         h('button', { type: 'button', class: 'btn btn-primary', onclick: function () {
           var o = {}; Object.keys(ins).forEach(function (k) { o[k] = ins[k].value; });
           db.rules = L.cleanRules(o); save(); toast('기준을 저장했습니다.'); render();
         } }, '저장'),
-        h('button', { type: 'button', class: 'btn', onclick: function () { db.rules = L.cleanRules({}); save(); render(); } }, '시작값으로')));
+        h('button', { type: 'button', class: 'btn', onclick: function () { db.rules = L.cleanRules({}); save(); render(); } }, '기본값으로')));
+  }
+  /* HTML 한 파일 — 사내 보안망에서 GitHub 에 들어가기 어려워(2026-10-27) 사내 PC 에 저장해 두고 더블클릭해 씁니다 */
+  function singleFileCard() {
+    var steps = h('ol', { class: 'steps' },
+      h('li', null, '아래 단추로 ', h('code', null, SINGLE_NAME), ' 한 파일을 받아 사내 PC 의 알맞은 폴더(예: 문서\\품질)에 둡니다. 인터넷이 되는 PC 에서 받아 사내 메일·USB 로 옮겨도 됩니다.'),
+      h('li', null, '파일을 더블클릭하면 브라우저(Edge·Chrome)로 열립니다. 설치·인터넷 연결이 필요 없고, 외부 주소를 부르지 않습니다.'),
+      h('li', null, '입력한 데이터는 그 PC 의 그 브라우저 안에만 저장됩니다. 다른 브라우저로 열면 빈 화면에서 시작합니다. PC 를 바꿀 때는 「백업 · 복원」의 JSON 을 받아 새 PC 에서 되살립니다.'),
+      h('li', null, '새 판으로 바꿀 때: 새 파일을 받아 옛 파일 자리에 덮어쓰고(같은 이름 · 같은 폴더) 다시 엽니다. 같은 브라우저로 열면 쌓아 둔 데이터가 그대로 이어집니다. 바꾸기 전에 JSON 백업을 한 번 받아 두세요.'));
+    return h('section', { class: 'card', id: 'singleCard' }, h('h2', null, 'HTML 파일 한 개로 쓰기 (사내 PC)'),
+      SINGLE ? h('p', { class: 'alert info' }, '지금 열린 것이 HTML 한 파일 판입니다(판 ' + APP_VERSION + '). 새 판은 인터넷이 되는 PC 에서 ' + PAGES_URL + ' 의 「HTML 파일로 받기」로 받습니다.')
+        : h('div', { class: 'btn-row' }, h('a', { class: 'btn btn-primary', id: 'singleDownload', href: 'dist/' + SINGLE_NAME, download: SINGLE_NAME }, icon('down'), 'HTML 파일로 받기 (판 ' + APP_VERSION + ')')),
+      steps);
   }
   render();
 })();

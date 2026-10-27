@@ -1,5 +1,7 @@
 // 헤드리스 브라우저로 주요 흐름 점검 (선택 — playwright-core 가 있는 PC 에서만)
 //   PLAYWRIGHT_CORE=/경로/node_modules/playwright-core node scripts/check-browser.mjs
+//   SINGLE=1 … → dist 의 HTML 한 파일을 file:// 로 열고 http·https 요청을 모두 끊은 채(사내 PC 오프라인 흉내) 같은 흐름을 돕니다
+//   WIDTHS=390,1280 … → 넘침 점검 폭을 줄임
 // file:// 로 index.html 을 열어 불량 등록(직접 입력·엑셀 붙여넣기·수정·엑셀 백업) → 예시 데이터 → 불량 분석
 // → Master Plan 초안 → 오른쪽 칸 실적 입력 → 계획 확정 → AI 답 반영 → 추진현황 → 보고서 내려받기(서식 확인) → 설정 순서로 누르고,
 // JS 오류 · 외부 주소 요청(사내망 전용이라 0건이어야 함) · 폭별 가로 넘침을 잽니다.
@@ -11,7 +13,9 @@ const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const XLSX = require(path.join(root, 'vendor/xlsx.full.min.js'));
-const url = 'file://' + path.join(root, 'index.html');
+const SINGLE = !!process.env.SINGLE;
+const url = SINGLE ? 'file://' + path.join(root, 'dist', 'data10-07_협력사공정불량_개선관리.html') : 'file://' + path.join(root, 'index.html');
+const H = 4; // MASTER PLAN 시트 머리 줄(0부터)
 
 const errors = [];
 const problems = [];
@@ -21,14 +25,20 @@ const page = await ctx.newPage();
 page.on('pageerror', e => errors.push('pageerror: ' + e.message));
 page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 page.on('dialog', d => d.accept());
-const external = [];
+const external = [], blocked = [];
 page.on('request', r => { const u = r.url(); if (!/^(file|data|blob):/.test(u)) external.push(u); });
+// HTML 한 파일 점검: 인터넷이 없는 사내 PC 처럼 http·https 를 모두 끊습니다(끊긴 요청은 따로 셈)
+if (SINGLE) await ctx.route(/^https?:\/\//, route => { blocked.push(route.request().url()); return route.abort(); });
 
 function ok(cond, msg) { if (!cond) problems.push(msg); else console.log('  ok  ' + msg); }
 async function go(hash) { await page.evaluate(h => { location.hash = h; }, hash); await page.waitForTimeout(150); }
 async function clickText(sel, text) { await page.locator(sel, { hasText: text }).first().click(); await page.waitForTimeout(150); }
 
 await page.goto(url);
+if (SINGLE) {
+  ok(await page.evaluate(() => window.__SINGLE_FILE__ === true && document.querySelectorAll('script[src],link[rel=stylesheet]').length === 0), 'HTML 한 파일 — 외부 script·css 없음');
+  ok(await page.evaluate(() => location.protocol === 'file:' && !location.search.includes('_fg')), 'fresh-guard 가 file:// 에서 아무것도 안 함(주소 그대로)');
+}
 // 점검기 자체 확인용: BREAK=1 이면 일부러 넓은 상자를 넣어 넘침을 잡는지 봅니다
 if (process.env.BREAK) await page.addStyleTag({ content: '.page-head { min-width: 900px; }' });
 // 점검기 자체 확인용: NET=1 이면 일부러 외부 주소를 불러 요청 점검이 잡는지 봅니다
@@ -115,10 +125,16 @@ ok((await page.textContent('.gantt-card')).includes('확정 v1'), '계획 확정
 
 // AI 답 반영(선택 기능 — 칸을 펼쳐서)
 await page.locator('#aiCard > summary').click();
+ok((await page.textContent('#copyPrompt')).includes('Copilot'), '프롬프트 복사 단추 = Copilot 에 붙여 넣기(기본)');
+await page.locator('.ai-targets button', { hasText: 'Gemini' }).click();
+await page.waitForTimeout(100);
+ok((await page.textContent('#copyPrompt')).includes('Gemini') && (await page.textContent('#aiCard')).includes('임시 채팅'), 'Gemini(임시 채팅) 고르면 안내가 바뀜');
+await page.locator('.ai-targets button', { hasText: 'Copilot' }).click();
+await page.waitForTimeout(100);
 const prompt = await page.locator('textarea.prompt-box[readonly]').inputValue();
 ok(!/협력사 [A-F]|TP-\d{4}/.test(prompt), '프롬프트에 협력사·품번 없음(별칭)');
 const alias = (/협력사: (업체\d+)/.exec(prompt) || [])[1];
-await page.locator('textarea.prompt-box.answer').fill(['요약: ' + alias + ' 용접 균열이 늘었어.', '| 불량유형 | 개선대책 | 담당부서 | 시작 | 기간 |', '|---|---|---|---|---|', '| 용접 불량 | 예열 온도 기록지 도입 | 협력사 | 0 | 2 |', '| 위치·치수 | 지그 점검표 개정 | 생산기술팀 | 1 | 3 |', '확인 필요: 예열 설비 유무'].join('\n'));
+await page.locator('textarea.prompt-box.answer').fill(['요약: ' + alias + ' 용접 균열이 늘었어.', '| 불량유형 | 개선대책 | 담당부서 | 시작 | 기간 |', '|---|---|---|---|---|', '| 용접 불량 | 예열 온도 기록지 도입 | 품질 | 0 | 2 |', '| 위치·치수 | 지그 점검표 개정 | 생산기술팀 | 1 | 3 |', '확인 필요: 예열 설비 유무'].join('\n'));
 await clickText('button', '답 읽기');
 ok((await page.textContent('.ai-preview')).includes('개선대책 2건'), 'AI 답 2건 읽음');
 await clickText('button', '계획에 반영');
@@ -133,34 +149,81 @@ await page.locator('#drawer .st-btn.st-hold').click();
 await clickText('#drawer button', '저장');
 ok(await page.locator('table.gantt .pill.st-hold').count() === 1, '보류 활동 추가');
 
-// 추진현황·보고서
+// 추진현황·Excel 추출(두 시트)
 await go('#/progress');
 ok(await page.locator('table.gantt tbody tr.clickable').count() > 0, '추진현황 간트');
+ok(await page.locator('.ptiles .pt').count() === 4 && (await page.textContent('.ptiles')).includes('진행 중'), '현황 타일 전체·진행 중·완료·지연');
 await go('#/report');
-const [dl] = await Promise.all([page.waitForEvent('download'), clickText('button', 'Excel 보고서')]);
+await page.selectOption('select[aria-label="보고서 협력사"]', '협력사 C');
+await page.waitForTimeout(150);
+const [dl] = await Promise.all([page.waitForEvent('download'), clickText('button', 'Excel 추출')]);
 const file = path.join(root, 'samples', '.check-report.xlsx');
 await dl.saveAs(file);
-const wb = XLSX.read(fs.readFileSync(file), { type: 'buffer', cellNF: true });
+const raw = fs.readFileSync(file);
+const wb = XLSX.read(raw, { type: 'buffer', cellNF: true });
 if (process.env.KEEP) fs.copyFileSync(file, process.env.KEEP);
 fs.unlinkSync(file);
-ok(wb.SheetNames.join(',') === '요약,불량 목록,유형별·협력사별 집계,Master Plan,간트 일정,확정 이력', '보고서 시트 6개: ' + wb.SheetNames.join(','));
-const mp = XLSX.utils.sheet_to_json(wb.Sheets['Master Plan'], { header: 1 });
-ok(mp.some(r => r[3] === '협력사 품질회의 정례화' && r[10] === '보류'), '보고서에 보류 활동');
-ok(wb.Sheets['불량 목록'].B2.t === 'n' && wb.Sheets['불량 목록'].B2.z === 'yyyy-mm-dd', '불량 목록 발생일자 = 엑셀 날짜');
-const g = XLSX.utils.sheet_to_json(wb.Sheets['간트 일정'], { header: 1, raw: false });
-ok(g[0][5] && /^\d+주$/.test(g[1][5]) && g.some(r => r.includes('○')) && g.some(r => r[2] === '협력사 품질회의 정례화' && r[4] === '보류'), '간트 일정 시트 — 월/주차 머리 · ○ 계획 · 보류 활동');
+ok(wb.SheetNames.join(',') === '불량목록,MASTER PLAN', '엑셀 시트 2개: ' + wb.SheetNames.join(','));
+const mp = XLSX.utils.sheet_to_json(wb.Sheets['MASTER PLAN'], { header: 1, raw: true, defval: null });
+ok(mp[H][0] === 'ID' && mp[H][12] === '진행상태' && !mp[H].some(x => /근거/.test(String(x))), 'MASTER PLAN 머리 — ID·진행상태, 근거 칸 없음');
+ok(mp.some(r => r[4] === '협력사 품질회의 정례화' && r[12] === '보류'), 'MASTER PLAN 에 보류 활동');
+ok(wb.Sheets['불량목록'].B2.t === 'n' && wb.Sheets['불량목록'].B2.z === 'yyyy-mm-dd', '불량목록 발생일자 = 엑셀 날짜');
+
+// 협력사가 고쳐 회신한 것처럼 — 담당자·진행률(1줄), 완료+실적(1줄), 완료인데 실적 완료일 없음(확인 필요 1줄), 새 활동 1줄
+{
+  const ws = wb.Sheets['MASTER PLAN'];
+  const set = (r, c, v) => { ws[XLSX.utils.encode_cell({ r, c })] = typeof v === 'number' ? { t: 'n', v } : { t: 's', v }; };
+  // 이 흐름의 협력사 C 계획 = AI 답 2줄(미완료) + 보류 1줄
+  const open = [], hold = []; for (let r = H + 1; r < mp.length; r++) if (mp[r][0]) (mp[r][12] === '보류' ? hold : mp[r][12] !== '완료' ? open : []).push(r);
+  if (open.length < 2 || !hold.length) problems.push('회신 점검용 행이 모자람: 미완료 ' + open.length + ' · 보류 ' + hold.length);
+  set(open[0], 6, '협력사 김담당'); set(open[0], 11, 50);
+  set(open[1], 9, '2026-10-20'); set(open[1], 10, '2026-10-26'); set(open[1], 12, '완료');
+  set(hold[0], 12, '완료');   // 실적 완료일 없이 완료 → 확인 필요
+  const nr = mp.length + 1;
+  ['', '', '협력사 C', '용접불량', '용접 지그 교체(협력사 추가)', '생산기술', '박생기', '2026-11-16', '2026-11-29', '', '', '', '예정', ''].forEach((v, c) => { if (v !== '') set(nr, c, v); });
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: nr, c: 14 } });
+  fs.writeFileSync(file, XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' }));
+}
+await go('#/reply');
+await page.setInputFiles('#replyFile', file);
+await page.waitForSelector('#replyPreview');
+const pv = await page.textContent('#replyPreview');
+ok(/바뀐 행\s*2/.test(pv) && /새 활동\s*1/.test(pv) && /확인 필요\s*1/.test(pv), '회신 미리 보기 — 바뀐 행 2 · 새 활동 1 · 확인 필요 1');
+ok(pv.includes('협력사 김담당') && pv.includes('50%'), '바뀐 칸(담당자·진행률) 보임');
+await page.fill('#replyPreview input[aria-label="반영한 사람"]', '품질 이준호');
+await page.locator('#replyApply').click();
+await page.waitForTimeout(200);
+ok((await page.textContent('#replyHistory')).includes('품질 이준호') && (await page.textContent('#replyHistory')).includes('.check-report.xlsx'), '반영 이력(누가·파일)');
+await page.setInputFiles('#replyFile', file);
+await page.waitForSelector('#replyPreview');
+ok((await page.textContent('#replyApply')).includes('반영할 것 없음') && (await page.textContent('#replyPreview')).includes('이미 반영한 파일'), '같은 파일 다시 올리면 반영할 것 없음(멱등)');
+fs.unlinkSync(file);
+await go('#/plan/' + encodeURIComponent('협력사 C'));
+ok((await page.textContent('table.gantt')).includes('용접 지그 교체(협력사 추가)'), '회신의 새 활동이 간트에');
+ok(await page.locator('table.gantt .pill.st-done').count() === 1 && await page.locator('table.gantt .pill.st-hold').count() === 1, '회신으로 완료 1건 · 확인 필요 줄(보류)은 그대로');
+// 대시보드 현황 타일
+await go('#/home');
+ok((await page.textContent('.ptiles')).includes('전체 과제'), '대시보드 개선 MASTER PLAN 현황');
+// 저장 유지 — 다시 열어도 데이터가 남음(file:// 의 localStorage)
+await page.reload(); await page.waitForTimeout(300);
+await go('#/reply');
+ok((await page.textContent('#replyHistory')).includes('반영 이력 1건'), '다시 열어도 데이터·이력이 남음(localStorage)');
 
 // 설정·대시보드
 await go('#/settings');
-ok(await page.locator('.dict-item').count() === 8, '불량유형 사전 8종');
+ok(await page.locator('.dict-item').count() === 10, '불량유형 사전 10종');
+ok((await page.textContent('#deptCard')).includes('품질 · 생산기술 · 영업 · 설계 · 구매'), '담당부서 기본 5종 안내');
+ok(await page.inputValue('#deptCard textarea') === '품질, 생산기술, 영업, 설계, 구매', '담당부서 기본값');
+ok(SINGLE ? (await page.textContent('#singleCard')).includes('HTML 한 파일 판입니다') : (await page.getAttribute('#singleDownload', 'href')) === 'dist/data10-07_협력사공정불량_개선관리.html', 'HTML 파일로 받기 단추(한 파일 판에서는 안내)');
 ok((await page.textContent('main')).includes('사내망에서 쓰기'), '사내망 안내');
 await go('#/home');
 ok((await page.textContent('main')).includes('협력사별 추진현황'), '대시보드');
 
 // 폭별 가로 넘침 — 안쪽 가로 스크롤 상자(overflow-x auto) 안은 의도된 것이라 뺍니다
-for (const w of [360, 390, 768, 1024, 1280, 1440]) {
+const WIDTHS = process.env.WIDTHS ? process.env.WIDTHS.split(',').map(Number) : [360, 390, 768, 1024, 1280, 1440];
+for (const w of WIDTHS) {
   await page.setViewportSize({ width: w, height: 900 });
-  for (const r of ['#/home', '#/entry', '#/upload', '#/analysis', '#/plan', '#/progress', '#/report', '#/settings']) {
+  for (const r of ['#/home', '#/entry', '#/upload', '#/analysis', '#/plan', '#/progress', '#/report', '#/reply', '#/settings']) {
     await go(r);
     const bad = await page.evaluate(() => {
       const cw = document.documentElement.clientWidth, out = [];
@@ -176,9 +239,9 @@ for (const w of [360, 390, 768, 1024, 1280, 1440]) {
     if (bad.page || bad.out.length) problems.push(w + 'px ' + r + ' 넘침: ' + bad.out.join(' | '));
   }
 }
-console.log('  폭 6가지 × 화면 8개 넘침 점검 끝');
+console.log('  폭 ' + WIDTHS.join('·') + ' × 화면 9개 넘침 점검 끝');
 if (external.length) problems.push('외부 주소 요청 ' + external.length + '건: ' + [...new Set(external)].slice(0, 3).join(', '));
-else console.log('  ok  외부 주소 요청 0건(사내망 전용)');
+else console.log('  ok  외부 주소 요청 0건(사내망 전용)' + (SINGLE ? ' · 끊긴 요청 ' + blocked.length + '건' : ''));
 
 await browser.close();
 if (errors.length) problems.push(...errors);

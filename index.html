@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Quality Planner — 협력사 공정불량 분석·품질개선 Master Plan</title>
-  <meta name="description" content="협력사 공정불량 Raw data(Excel)를 올려 불량유형을 분류·분석하고, 불량유형별 개선대책 Master Plan 초안을 만들어 간트차트로 계획·실적을 관리하고 Excel 보고서로 내보내는 브라우저 도구">
+  <meta name="description" content="협력사 공정불량을 등록·분류·분석해 불량유형 WORST·동일품번 기준으로 개선 MASTER PLAN 초안을 만들고, 협력사 회신 Excel 로 진행사항을 갱신하는 사내망용 브라우저 도구">
   <meta name="robots" content="noindex">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2313274b'/%3E%3Cpath d='M8 22h4v-6H8zM14 22h4V10h-4zM20 22h4v-9h-4z' fill='%238fb8ff'/%3E%3C/svg%3E">
   <!-- fresh-guard v3 (2026-10-21) — 배포 직후에도 강력 새로고침 없이 새 화면을 보이게 한다.
@@ -15,9 +15,10 @@
        없어 반드시 새 판이 온다(실측 x-cache: MISS). 붙은 _fg 는 새 화면이 뜨자마자 주소창에서 지운다. 같은 판으로 두 번 돌지 않는다.
        v2: 열 때만이 아니라 앱 안 메뉴 이동(pushState·hashchange·popstate) 때도 15초에 한 번까지 다시 잰다(열어 둔 탭).
        v3: location.reload() 대신 질의 붙은 주소로 — reload 가 Fastly 에 남은 옛 판을 다시 받아 멈추던 것(10-21 build-data 강의안).
-       탭 전환·포커스로는 옮기지 않는다(입력 유실). ETag 는 Cloudflare 가 지워서 쓸 수 없다. 원본: dreamit-1000/scripts/fresh-guard/guard.html -->
-  <script>(function(){try{var L=location,P='_fg',h=window.history,q=L.search;if(/[?&]_fg=/.test(q)&&h&&h.replaceState){q=q.replace(/([?&])_fg=[^&]*&?/,'$1').replace(/[?&]$/,'');h.replaceState(h.state,'',L.pathname+q+L.hash);}var d=Date.parse(document.lastModified),u=L.pathname+L.search,k='__fresh_guard',t=0;if(!d||!window.fetch||!window.sessionStorage)return;var g=function(s,v){return s+(s.indexOf('?')<0?'?':'&')+P+'='+v;};var c=function(){var n=Date.now();if(n-t<15000)return;t=n;fetch(g(u,n),{method:'HEAD',cache:'no-store'}).then(function(r){var lm=r.headers.get('last-modified'),f=lm&&Date.parse(lm);if(!f||f<=d+1000)return;if(sessionStorage.getItem(k)===lm)return;sessionStorage.setItem(k,lm);L.replace(g(L.pathname+L.search,f)+L.hash);})['catch'](function(){});};c();var p=h&&h.pushState;if(p)h.pushState=function(){var x=p.apply(this,arguments);c();return x;};addEventListener('hashchange',c);addEventListener('popstate',c);}catch(e){}})();</script>
-  <link rel="stylesheet" href="css/style.css?v=2026-10-27.1">
+       탭 전환·포커스로는 옮기지 않는다(입력 유실). ETag 는 Cloudflare 가 지워서 쓸 수 없다. 원본: dreamit-1000/scripts/fresh-guard/guard.html
+       data10-07: file:// 로 열면(사내 PC 의 HTML 한 파일) 아무것도 하지 않는다 — file 주소는 fetch 를 못 해 콘솔 오류만 남기 때문(2026-10-27). -->
+  <script>(function(){try{var L=location,P='_fg',h=window.history,q=L.search;if(L.protocol==='file:')return;if(/[?&]_fg=/.test(q)&&h&&h.replaceState){q=q.replace(/([?&])_fg=[^&]*&?/,'$1').replace(/[?&]$/,'');h.replaceState(h.state,'',L.pathname+q+L.hash);}var d=Date.parse(document.lastModified),u=L.pathname+L.search,k='__fresh_guard',t=0;if(!d||!window.fetch||!window.sessionStorage)return;var g=function(s,v){return s+(s.indexOf('?')<0?'?':'&')+P+'='+v;};var c=function(){var n=Date.now();if(n-t<15000)return;t=n;fetch(g(u,n),{method:'HEAD',cache:'no-store'}).then(function(r){var lm=r.headers.get('last-modified'),f=lm&&Date.parse(lm);if(!f||f<=d+1000)return;if(sessionStorage.getItem(k)===lm)return;sessionStorage.setItem(k,lm);L.replace(g(L.pathname+L.search,f)+L.hash);})['catch'](function(){});};c();var p=h&&h.pushState;if(p)h.pushState=function(){var x=p.apply(this,arguments);c();return x;};addEventListener('hashchange',c);addEventListener('popstate',c);}catch(e){}})();</script>
+  <link rel="stylesheet" href="css/style.css?v=2026-10-27.2">
 </head>
 <body>
   <a class="skip" href="#main">본문으로 건너뛰기</a>
@@ -37,11 +38,12 @@
         <a href="#/analysis" data-route="analysis"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M8 16v-3M12 16V8M16 16v-6"/></svg><span>불량 분석</span></a>
         <a href="#/plan" data-route="plan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M4 12h6M4 18h11"/><rect x="14" y="4" width="6" height="4" rx="1"/><rect x="11" y="10" width="9" height="4" rx="1"/><rect x="16" y="16" width="4" height="4" rx="1"/></svg><span>MASTER PLAN</span></a>
         <a href="#/progress" data-route="progress"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8 12.5 3 3 5-6"/></svg><span>추진현황</span></a>
-        <a href="#/report" data-route="report"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg><span>보고서 출력</span></a>
+        <a href="#/report" data-route="report"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg><span>보고서 · Excel 추출</span></a>
+        <a href="#/reply" data-route="reply"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/><path d="M12 4v9M8.5 9.5 12 13l3.5-3.5"/></svg><span>진행사항 업로드</span></a>
       </nav>
       <div class="side-bottom">
         <nav aria-label="설정 메뉴"><a class="side-set" href="#/settings" data-route="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span>설정</span></a></nav>
-        <a class="side-ai" href="#/plan"><span class="ai-dot" aria-hidden="true">AI</span><span>개선대책 초안은 규칙으로 만들고<br>사내 허용 AI 로 다듬을 수 있습니다.</span></a>
+        <a class="side-ai" href="#/plan"><span class="ai-dot" aria-hidden="true">AI</span><span>개선대책 초안은 규칙으로 만들고<br>Copilot 등에 붙여 넣어 다듬습니다.</span></a>
       </div>
     </aside>
     <div class="side-backdrop" id="sideBackdrop" hidden></div>
@@ -93,13 +95,13 @@
   </dialog>
 
   <!-- 로컬 파일(file://)로 열어도 돌도록 module 이 아닌 일반 스크립트로 불러옵니다 -->
-  <script src="vendor/xlsx.full.min.js?v=2026-10-27.1"></script>
-  <script src="js/xlsx-out.js?v=2026-10-27.1"></script>
-  <script src="js/logic.js?v=2026-10-27.1"></script>
-  <script src="js/sample-data.js?v=2026-10-27.1"></script>
-  <script src="js/store.js?v=2026-10-27.1"></script>
-  <script src="js/ai-endpoint.js?v=2026-10-27.1"></script>
-  <script src="js/ai-panel.js?v=2026-10-27.1"></script>
-  <script src="js/app.js?v=2026-10-27.1"></script>
+  <script src="vendor/xlsx.full.min.js?v=2026-10-27.2"></script>
+  <script src="js/xlsx-out.js?v=2026-10-27.2"></script>
+  <script src="js/logic.js?v=2026-10-27.2"></script>
+  <script src="js/sample-data.js?v=2026-10-27.2"></script>
+  <script src="js/store.js?v=2026-10-27.2"></script>
+  <script src="js/ai-endpoint.js?v=2026-10-27.2"></script>
+  <script src="js/ai-panel.js?v=2026-10-27.2"></script>
+  <script src="js/app.js?v=2026-10-27.2"></script>
 </body>
 </html>

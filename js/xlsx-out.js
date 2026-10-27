@@ -6,8 +6,10 @@
    build(XLSX, sheets, meta) → Uint8Array
      sheets = { 시트이름: [[칸, …], …] }  — 「2026-10-05」 꼴 글자는 엑셀 날짜(yyyy-mm-dd)로 바꿉니다
      meta   = { 시트이름: { head:[행번호…], title:[행번호…], section:[행번호…], cells:[{r,c,style}],
-                            merges:[{s:{r,c},e:{r,c}}], widths:[글자수…], freeze:{rows,cols}, filter:'A1:K20' } }
-     style  = head(굵게·회색 바탕·테두리) · title(굵게·크게) · section(굵게) · plan(계획 칸) · done · open · hold(실적 상태 색) · today */
+                            merges:[{s:{r,c},e:{r,c}}], widths:[글자수…], freeze:{rows,cols}, filter:'A1:K20',
+                            hidden:[열번호…](숨김 열), lists:[{sqref:'M6:M500', items:['완료',…], soft}](고르기 목록 — soft 면 다른 값도 받음) } }
+     style  = head(굵게·회색 바탕·테두리) · edit(협력사가 고치는 머리 칸, 노랑) · title(굵게·크게) · section(굵게) · plan(계획 칸)
+              · done · open · hold · doing · late · planned(진행상태 색) · today */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.SQXlsx = factory();
@@ -36,8 +38,8 @@
   function ref(r, c) { return colName(c) + (r + 1); }
 
   /* 더할 서식 — 칸 색은 화면 색(css)과 같은 계열 */
-  var FILL = { head: 'FFE6EBF2', plan: 'FFD6E4F5', done: 'FF1F9D55', open: 'FFE8830C', hold: 'FF8E44AD', today: 'FFFFF4CC' };
-  var STYLES = ['head', 'title', 'section', 'plan', 'done', 'open', 'hold', 'today'];
+  var FILL = { head: 'FFE6EBF2', edit: 'FFFFE699', plan: 'FFD6E4F5', done: 'FF1F9D55', open: 'FFE8830C', hold: 'FF8E44AD', doing: 'FF1F5FA8', late: 'FFC0392B', planned: 'FF6B7785', today: 'FFFFF4CC' };
+  var STYLES = ['head', 'title', 'section', 'plan', 'done', 'open', 'hold', 'today', 'edit', 'doing', 'late', 'planned'];
 
   function addStyles(xml) {
     var nFont = +(/<fonts count="(\d+)"/.exec(xml) || [])[1];
@@ -48,7 +50,7 @@
     var fonts = '<font><b/><sz val="11"/><color theme="1"/><name val="맑은 고딕"/><family val="2"/></font>' +   // nFont   : 굵게
       '<font><b/><sz val="14"/><color theme="1"/><name val="맑은 고딕"/><family val="2"/></font>' +             // nFont+1 : 제목
       '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="맑은 고딕"/><family val="2"/></font>';         // nFont+2 : 흰 글자(진한 칸)
-    var fillKeys = ['head', 'plan', 'done', 'open', 'hold', 'today'], fillId = {};
+    var fillKeys = ['head', 'plan', 'done', 'open', 'hold', 'today', 'edit', 'doing', 'late', 'planned'], fillId = {};
     var fills = fillKeys.map(function (k, i) { fillId[k] = nFill + i; return '<fill><patternFill patternType="solid"><fgColor rgb="' + FILL[k] + '"/><bgColor indexed="64"/></patternFill></fill>'; }).join('');
     var thin = '<border><left style="thin"><color rgb="FFB7C3D3"/></left><right style="thin"><color rgb="FFB7C3D3"/></right><top style="thin"><color rgb="FFB7C3D3"/></top><bottom style="thin"><color rgb="FFB7C3D3"/></bottom><diagonal/></border>';
     var B = nBorder, center = '<alignment horizontal="center" vertical="center"/>', wrap = '<alignment vertical="center" wrapText="1"/>';
@@ -63,7 +65,11 @@
       done: xf(nFont + 2, fillId.done, B, center),
       open: xf(nFont + 2, fillId.open, B, center),
       hold: xf(nFont + 2, fillId.hold, B, center),
-      today: xf(nFont, fillId.today, B, center)
+      today: xf(nFont, fillId.today, B, center),
+      edit: xf(nFont, fillId.edit, B, wrap),
+      doing: xf(nFont + 2, fillId.doing, B, center),
+      late: xf(nFont + 2, fillId.late, B, center),
+      planned: xf(nFont + 2, fillId.planned, B, center)
     };
     var ids = {};
     var xfs = STYLES.map(function (k, i) { ids[k] = nXf + i; return defs[k]; }).join('');
@@ -74,6 +80,17 @@
     return { xml: xml, ids: ids };
   }
   /* 칸에 서식 번호 붙이기 · 틀 고정 */
+  function escXml(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  /* 고르기 목록(데이터 유효성) — OOXML 순서상 conditionalFormatting 뒤, hyperlinks·printOptions·pageMargins 앞에 넣습니다 */
+  function addLists(xml, lists) {
+    if (!lists || !lists.length) return xml;
+    var dv = '<dataValidations count="' + lists.length + '">' + lists.map(function (l) {
+      return '<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="' + (l.soft ? '0' : '1') + '"' + (l.soft ? ' errorStyle="information"' : '') + ' sqref="' + l.sqref + '"><formula1>"' + escXml(l.items.join(',')) + '"</formula1></dataValidation>';
+    }).join('') + '</dataValidations>';
+    var m = /<(hyperlinks|printOptions|pageMargins|pageSetup|headerFooter|rowBreaks|colBreaks|ignoredErrors|drawing|legacyDrawing|tableParts|extLst)[ >\/]/.exec(xml);
+    var at = m ? m.index : xml.lastIndexOf('</worksheet>');
+    return xml.slice(0, at) + dv + xml.slice(at);
+  }
   function styleSheetXml(xml, targets, ids, freeze) {
     Object.keys(targets).forEach(function (r) {
       var id = ids[targets[r]];
@@ -96,6 +113,7 @@
         return (row || []).map(function (v) { return typeof v === 'string' && DATE_RE.test(v) ? { t: 'n', v: serial(v), z: 'yyyy-mm-dd' } : v; });
       }));
       ws['!cols'] = autoWidths(aoa, m.widths);
+      (m.hidden || []).forEach(function (c) { while (ws['!cols'].length <= c) ws['!cols'].push({ wch: 8 }); ws['!cols'][c].hidden = true; });
       if (m.merges && m.merges.length) ws['!merges'] = m.merges;
       if (m.filter) ws['!autofilter'] = { ref: m.filter };
       var safe = n.replace(/[\\\/?*\[\]:]/g, '-').slice(0, 31);
@@ -107,7 +125,7 @@
       (m.section || []).forEach(function (r) { t[ref(r, 0)] = 'section'; });
       (m.head || []).forEach(function (r) { rowAll(r, 'head'); });
       (m.cells || []).forEach(function (x) { if (aoa[x.r] && x.c < aoa[x.r].length) t[ref(x.r, x.c)] = x.style; });
-      names.push(safe); plans.push({ targets: t, freeze: m.freeze });
+      names.push(safe); plans.push({ targets: t, freeze: m.freeze, lists: m.lists });
     });
     var out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     var CFB = XLSX.CFB, z = CFB.read(new Uint8Array(out), { type: 'array' });
@@ -119,7 +137,7 @@
     plans.forEach(function (p, i) {
       var f = file('xl/worksheets/sheet' + (i + 1) + '.xml');
       if (!f) return;
-      f.content = utf8Encode(styleSheetXml(text(f), p.targets, added.ids, p.freeze)); f.size = f.content.length;
+      f.content = utf8Encode(addLists(styleSheetXml(text(f), p.targets, added.ids, p.freeze), p.lists)); f.size = f.content.length;
     });
     var res = CFB.write(z, { fileType: 'zip', type: 'array' });
     return res instanceof Uint8Array ? res : new Uint8Array(res);
