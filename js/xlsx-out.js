@@ -7,9 +7,13 @@
      sheets = { 시트이름: [[칸, …], …] }  — 「2026-10-05」 꼴 글자는 엑셀 날짜(yyyy-mm-dd)로 바꿉니다
      meta   = { 시트이름: { head:[행번호…], title:[행번호…], section:[행번호…], cells:[{r,c,style}],
                             merges:[{s:{r,c},e:{r,c}}], widths:[글자수…], freeze:{rows,cols}, filter:'A1:K20',
-                            hidden:[열번호…](숨김 열), lists:[{sqref:'M6:M500', items:['완료',…], soft}](고르기 목록 — soft 면 다른 값도 받음) } }
+                            hidden:[열번호…](숨김 열), lists:[{sqref:'L6:L500', items:['완료',…], soft}](고르기 목록 — soft 면 다른 값도 받음),
+                            cf:[{sqref:'L6:L500', rules:[{equal:'완료', style:'done'}, …]}](조건부 서식 — 칸 값이 그 글자와 같으면 그 색) } }
      style  = head(굵게·회색 바탕·테두리) · edit(협력사가 고치는 머리 칸, 노랑) · title(굵게·크게) · section(굵게) · plan(계획 칸)
-              · done · open · hold · doing · late · planned(진행상태 색) · today */
+              · done · open · hold · doing · late · planned(진행상태 색) · today
+     조건부 서식(4차): SheetJS 커뮤니티판은 조건부 서식을 쓰지 못해 styles.xml 에 <dxfs>(차등 서식)를 더하고 시트 XML 에
+     <conditionalFormatting> 을 직접 넣습니다. 칸에 박아 넣는 색과 달리 협력사가 진행상태를 바꾸면 엑셀이 색을 바로 바꿉니다.
+     「미완료」에 「완료」가 들어 있어 「포함」 규칙이 아니라 「같음(cellIs equal)」 규칙을 씁니다. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.SQXlsx = factory();
@@ -38,7 +42,9 @@
   function ref(r, c) { return colName(c) + (r + 1); }
 
   /* 더할 서식 — 칸 색은 화면 색(css)과 같은 계열 */
-  var FILL = { head: 'FFE6EBF2', edit: 'FFFFE699', plan: 'FFD6E4F5', done: 'FF1F9D55', open: 'FFE8830C', hold: 'FF8E44AD', doing: 'FF1F5FA8', late: 'FFC0392B', planned: 'FF6B7785', today: 'FFFFF4CC' };
+  /* 진행상태 색(4차) — 완료 초록 · 진행중 주황 · 미완료 빨강 · 보류 회색 (화면 css 와 같은 색) */
+  var FILL = { head: 'FFE6EBF2', edit: 'FFFFE699', plan: 'FFD6E4F5', done: 'FF1F9D55', open: 'FFE8830C', hold: 'FF7F8C8D', doing: 'FFE8830C', late: 'FFC0392B', planned: 'FF6B7785', today: 'FFFFF4CC' };
+  var CF_KEYS = ['done', 'doing', 'late', 'hold'];
   var STYLES = ['head', 'title', 'section', 'plan', 'done', 'open', 'hold', 'today', 'edit', 'doing', 'late', 'planned'];
 
   function addStyles(xml) {
@@ -73,20 +79,33 @@
     };
     var ids = {};
     var xfs = STYLES.map(function (k, i) { ids[k] = nXf + i; return defs[k]; }).join('');
+    // 조건부 서식용 차등 서식(dxf) — 흰 굵은 글자 + 상태 색 바탕
+    var nDxf = +(/<dxfs count="(\d+)"/.exec(xml) || [0, 0])[1], dxfIds = {};
+    var dxfs = CF_KEYS.map(function (k, i) { dxfIds[k] = nDxf + i; return '<dxf><font><b/><color rgb="FFFFFFFF"/></font><fill><patternFill patternType="solid"><fgColor rgb="' + FILL[k] + '"/><bgColor rgb="' + FILL[k] + '"/></patternFill></fill></dxf>'; }).join('');
+    if (/<dxfs count="\d+"\/>/.test(xml)) xml = xml.replace(/<dxfs count="\d+"\/>/, '<dxfs count="' + (nDxf + CF_KEYS.length) + '">' + dxfs + '</dxfs>');
+    else if (/<dxfs count="\d+">/.test(xml)) xml = xml.replace(/<dxfs count="\d+">([\s\S]*?)<\/dxfs>/, function (m, inner) { return '<dxfs count="' + (nDxf + CF_KEYS.length) + '">' + inner + dxfs + '</dxfs>'; });
+    else xml = xml.replace(/<tableStyles|<\/styleSheet>/, function (m) { return '<dxfs count="' + CF_KEYS.length + '">' + dxfs + '</dxfs>' + m; });
     xml = xml.replace(/<fonts count="\d+">([\s\S]*?)<\/fonts>/, function (m, inner) { return '<fonts count="' + (nFont + 3) + '">' + inner + fonts + '</fonts>'; })
       .replace(/<fills count="\d+">([\s\S]*?)<\/fills>/, function (m, inner) { return '<fills count="' + (nFill + fillKeys.length) + '">' + inner + fills + '</fills>'; })
       .replace(/<borders count="\d+">([\s\S]*?)<\/borders>/, function (m, inner) { return '<borders count="' + (nBorder + 1) + '">' + inner + thin + '</borders>'; })
       .replace(/<cellXfs count="\d+">([\s\S]*?)<\/cellXfs>/, function (m, inner) { return '<cellXfs count="' + (nXf + STYLES.length) + '">' + inner + xfs + '</cellXfs>'; });
-    return { xml: xml, ids: ids };
+    return { xml: xml, ids: ids, dxf: dxfIds };
   }
   /* 칸에 서식 번호 붙이기 · 틀 고정 */
   function escXml(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   /* 고르기 목록(데이터 유효성) — OOXML 순서상 conditionalFormatting 뒤, hyperlinks·printOptions·pageMargins 앞에 넣습니다 */
-  function addLists(xml, lists) {
-    if (!lists || !lists.length) return xml;
-    var dv = '<dataValidations count="' + lists.length + '">' + lists.map(function (l) {
+  /* 조건부 서식(conditionalFormatting)은 OOXML 순서상 dataValidations 바로 앞이라, 고르기 목록과 함께 같은 자리에 넣습니다 */
+  function addLists(xml, lists, cf, dxf) {
+    var prio = 0;
+    var cfx = (cf || []).map(function (b) {
+      return '<conditionalFormatting sqref="' + b.sqref + '">' + b.rules.filter(function (r) { return dxf && dxf[r.style] != null; }).map(function (r) {
+        return '<cfRule type="cellIs" dxfId="' + dxf[r.style] + '" priority="' + (++prio) + '" operator="equal"><formula>"' + escXml(String(r.equal).replace(/"/g, '""')) + '"</formula></cfRule>';
+      }).join('') + '</conditionalFormatting>';
+    }).join('');
+    if ((!lists || !lists.length) && !cfx) return xml;
+    var dv = cfx + (lists && lists.length ? '<dataValidations count="' + lists.length + '">' + lists.map(function (l) {
       return '<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="' + (l.soft ? '0' : '1') + '"' + (l.soft ? ' errorStyle="information"' : '') + ' sqref="' + l.sqref + '"><formula1>"' + escXml(l.items.join(',')) + '"</formula1></dataValidation>';
-    }).join('') + '</dataValidations>';
+    }).join('') + '</dataValidations>' : '');
     var m = /<(hyperlinks|printOptions|pageMargins|pageSetup|headerFooter|rowBreaks|colBreaks|ignoredErrors|drawing|legacyDrawing|tableParts|extLst)[ >\/]/.exec(xml);
     var at = m ? m.index : xml.lastIndexOf('</worksheet>');
     return xml.slice(0, at) + dv + xml.slice(at);
@@ -125,7 +144,7 @@
       (m.section || []).forEach(function (r) { t[ref(r, 0)] = 'section'; });
       (m.head || []).forEach(function (r) { rowAll(r, 'head'); });
       (m.cells || []).forEach(function (x) { if (aoa[x.r] && x.c < aoa[x.r].length) t[ref(x.r, x.c)] = x.style; });
-      names.push(safe); plans.push({ targets: t, freeze: m.freeze, lists: m.lists });
+      names.push(safe); plans.push({ targets: t, freeze: m.freeze, lists: m.lists, cf: m.cf });
     });
     var out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     var CFB = XLSX.CFB, z = CFB.read(new Uint8Array(out), { type: 'array' });
@@ -137,7 +156,7 @@
     plans.forEach(function (p, i) {
       var f = file('xl/worksheets/sheet' + (i + 1) + '.xml');
       if (!f) return;
-      f.content = utf8Encode(addLists(styleSheetXml(text(f), p.targets, added.ids, p.freeze), p.lists)); f.size = f.content.length;
+      f.content = utf8Encode(addLists(styleSheetXml(text(f), p.targets, added.ids, p.freeze), p.lists, p.cf, added.dxf)); f.size = f.content.length;
     });
     var res = CFB.write(z, { fileType: 'zip', type: 'array' });
     return res instanceof Uint8Array ? res : new Uint8Array(res);

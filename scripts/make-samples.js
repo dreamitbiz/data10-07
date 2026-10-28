@@ -45,3 +45,21 @@ for (const [p, opt] of [[xlsxPath, { type: 'buffer' }], [csvPath, { type: 'strin
   }
   console.log(path.basename(p), '시트', pick.name, '·', got.length + '건 — 원본과 같음');
 }
+
+// 4차 — 캠퍼스별 RAW DATA 예시(울산: 제목 줄 + 한글 머리 / 인천: 영문 머리). 열 이름은 수강생이 보낸 가상 파일의 모양을 따랐고 값은 위 예시(협력사 A~F)입니다.
+for (const [campus, file] of [['울산', '예시_울산캠퍼스_RAW'], ['인천', '예시_인천캠퍼스_RAW']]) {
+  const src = Sample.campusAoa(campus);
+  const head = src.findIndex(r => r && r.length > 5);
+  const dc = src[head].findIndex(h => h === '발생 일자' || h === 'Issued Date');
+  const rows = src.map((row, i) => i <= head ? row : row.map((v, c) => c === dc ? new Date(v + 'T00:00:00') : v));
+  const b = XLSX.utils.book_new();
+  const s = XLSX.utils.aoa_to_sheet(rows, { cellDates: true, dateNF: 'yyyy-mm-dd' });
+  XLSX.utils.book_append_sheet(b, s, campus === '울산' ? '세부 정보1' : 'Sheet1');
+  const p = path.join(out, file + '.xlsx');
+  fs.writeFileSync(p, XLSX.write(b, { bookType: 'xlsx', type: 'buffer', cellDates: true }));
+  const back = XLSX.read(fs.readFileSync(p), { type: 'buffer' });
+  const r = L.parseSheet(XLSX.utils.sheet_to_json(back.Sheets[back.SheetNames[0]], { header: 1, raw: true, defval: null }));
+  const want = L.parseSheet(src).records.map(L.recordKey);
+  if (r.det.missing.length || r.badDate || JSON.stringify(r.records.map(L.recordKey)) !== JSON.stringify(want)) throw new Error(file + ' 다시 읽기 불일치');
+  console.log(file + '.xlsx · ' + r.records.length + '줄 — 원본과 같음');
+}

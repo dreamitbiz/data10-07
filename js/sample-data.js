@@ -88,5 +88,30 @@
     records().forEach(function (x, i) { rows.push([i + 1, x.date, x.supplier, x.partNo, x.partName, x.problem, x.qty, x.action || null]); });
     return rows;
   }
-  return { records: records, aoa: aoa, HEAD: HEAD, START: START, END: END };
+  /* 4차(2026-10-27) 캠퍼스별 RAW DATA 모양 — 회사는 통합됐지만 시스템이 통합 전이라 울산 · 인천의 열 구성이 다릅니다.
+     열 이름은 수강생이 보내 준 가상 파일의 모양을 따랐고, 값은 위 예시 데이터(협력사 A~F · 품번 TP-…)를 셋 중 하나는 인천, 나머지는 울산으로 나눈 것입니다.
+     일부러 심은 것: 울산 파일 끝에 같은 줄 한 번 더(→ 캠퍼스 안 중복이라 1건 건너뜀),
+                     울산의 첫 줄과 같은 내용을 인천에도 한 줄(→ 캠퍼스가 다르니 둘 다 남음). */
+  var U_HEAD = ['저장 상태', '문제점 번호', '발생 일자', '월', '생산라인', '품번', '부품 상세', '협력회사', '협력회사명', '조치 담당자명', '문제점 상세', '수량', '조치 방안', '조치방안 상세', '부적합 유형', '귀책업체명', '플랜트'];
+  var I_HEAD = ['Status', 'Issued Date', 'QM noti No.', 'Plant', 'Vendor Code', 'Vendor Name', 'Defect Dev.', 'Defect Dev. Desc', 'Inspector', 'Inspector Name', 'Supervisor', 'Material',
+    'Material Description', 'Qty', 'Problem Description', 'Attach Document', 'Iimprovement Doc.', 'Imp.Doc.Date', 'Cause Analysis', 'Corrective Action', 'Supv.App.Date', 'Description'];
+  function campusOf(i) { return i % 3 === 2 ? '인천' : '울산'; }
+  function vcode(s) { return 'V-10' + s.slice(-1); }
+  function uRow(x, n) { return ['S', 'U-26-' + ('000' + n).slice(-4), x.date, +x.date.slice(5, 7), 'L' + (1 + n % 3), x.partNo, x.partName, vcode(x.supplier), x.supplier, '품질 담당', x.problem, x.qty, x.action ? 'A' : '', x.action || '', 'N' + (n % 4), x.supplier, 'U100']; }
+  function iRow(x, n) { return ['A', x.date, 'QN-' + (7000 + n), 'I200', vcode(x.supplier), x.supplier, 'D' + (n % 3), '', 'IN-' + (n % 5), 'Inspector ' + (n % 5), 'Supervisor ' + (n % 2), x.partNo, x.partName, x.qty, x.problem, '', '', '', '', x.action || '', '', '']; }
+  function campusRecords(campus) { return records().filter(function (x, i) { return campusOf(i) === campus; }); }
+  function campusAoa(campus) {
+    var list = campusRecords(campus), first = campusRecords('울산')[0];
+    if (campus === '인천') {
+      var rows = [I_HEAD];
+      list.forEach(function (x, i) { rows.push(iRow(x, i + 1)); });
+      rows.push(iRow(first, list.length + 1)); // 울산 첫 줄과 같은 내용(관리번호만 인천 것)
+      return rows;
+    }
+    var u = [['가상 데이터 예시 — 울산캠퍼스 공정불량 RAW (협력사 A~F · 품번 TP-…, 실제 회사 자료 아님)'], [], U_HEAD];
+    list.forEach(function (x, i) { u.push(uRow(x, i + 1)); });
+    u.push(uRow(list[0], 1)); // 같은 줄 한 번 더 — 캠퍼스 안 중복
+    return u;
+  }
+  return { records: records, aoa: aoa, HEAD: HEAD, START: START, END: END, campusOf: campusOf, campusAoa: campusAoa, campusRecords: campusRecords, U_HEAD: U_HEAD, I_HEAD: I_HEAD };
 });

@@ -12,7 +12,7 @@
   'use strict';
   /* 판(版) — index.html 의 ?v= · app.js 의 APP_VERSION 과 같아야 합니다(scripts/bump-version.mjs 로 함께 올림).
      브라우저가 옛 logic.js 와 새 app.js 를 섞어 쓰면 app.js 가 이 값을 보고 계산을 멈춥니다. */
-  var VERSION = '2026-10-27.2';
+  var VERSION = '2026-10-28.1';
 
   function str(v) { return v == null ? '' : String(v).trim(); }
   function uniq(a) { var s = {}, o = []; a.forEach(function (x) { if (!s[x]) { s[x] = 1; o.push(x); } }); return o; }
@@ -60,39 +60,52 @@
   }
 
   /* ── 2. 엑셀 열 찾기·읽기 ──────────────────────────────────── */
+  /* aliases 는 앞에 있을수록 먼저 고릅니다(같은 표에 「협력회사」(코드)와 「협력회사명」(이름)이 함께 있으면 이름 쪽).
+     4차(2026-10-27): 울산캠퍼스(문제점 번호 · 발생 일자 · 협력회사명 · 문제점 상세 · 조치방안 상세 …) ·
+     인천캠퍼스(QM noti No. · Issued Date · Vendor Name · Material · Problem Description · Corrective Action …) 두 시스템의 열 이름을 더했습니다. */
   var FIELDS = [
-    { id: 'date', label: '발생일자', req: true, aliases: ['발생일자', '발생일', '발생날짜', '일자', '날짜', '접수일', '접수일자', '발견일', '발견일자', 'date'] },
-    { id: 'partName', label: '품명', req: false, aliases: ['품명', '품목명', '부품명', '품목', 'partname'] },
-    { id: 'partNo', label: '품번', req: false, aliases: ['품번', '부품번호', '품목번호', '품목코드', 'partno', 'p/n', 'pn'] },
-    { id: 'problem', label: '내용(문제점)', req: true, aliases: ['문제점', '불량내용', '불량현상', '문제내용', '현상', '내용', '불량명', 'defect'] },
-    { id: 'supplier', label: '협력사', req: true, aliases: ['협력사', '협력사명', '협력업체', '업체', '업체명', '공급사', '거래처', 'supplier', 'vendor'] },
+    { id: 'date', label: '발생일자', req: true, aliases: ['발생일자', '발생일', '발생날짜', '일자', '날짜', '접수일', '접수일자', '발견일', '발견일자', 'issueddate', 'issuedate', 'date'] },
+    { id: 'partName', label: '품명', req: false, aliases: ['품명', '품목명', '부품명', '품목', '부품상세', 'materialdescription', 'partname'] },
+    { id: 'partNo', label: '품번', req: false, aliases: ['품번', '부품번호', '품목번호', '품목코드', 'material', 'partno', 'p/n', 'pn'] },
+    { id: 'problem', label: '내용(문제점)', req: true, aliases: ['문제점', '문제점상세', '불량내용', '불량현상', '문제내용', '현상', '내용', '불량명', 'problemdescription', 'defect'] },
+    { id: 'supplier', label: '협력사', req: true, aliases: ['협력사', '협력사명', '협력회사명', '협력업체', '업체', '업체명', '공급사', '거래처', 'vendorname', 'suppliername', 'supplier', '협력회사', 'vendor'] },
     { id: 'type', label: '불량유형(선택)', req: false, aliases: ['불량유형', '유형', '불량구분', '불량분류', '불량코드', 'type', 'defecttype'] },
     { id: 'qty', label: '수량(선택)', req: false, aliases: ['수량', '불량수량', 'qty'] },
-    { id: 'action', label: '조치(선택)', req: false, aliases: ['조치', '조치내용', '조치사항', '처리', '처리내용', '처리결과', 'action'] }
+    { id: 'action', label: '조치(선택)', req: false, aliases: ['조치', '조치내용', '조치사항', '조치방안상세', '조치방안', '처리', '처리내용', '처리결과', 'correctiveaction', 'action'] },
+    { id: 'srcNo', label: '관리번호(선택)', req: false, aliases: ['관리번호', '문제점번호', '접수번호', 'qmnotino', 'qmnotificationno', 'notificationno', 'notino'] },
+    { id: 'campus', label: '캠퍼스(선택)', req: false, aliases: ['캠퍼스', '사업장', 'campus'] }
   ];
+  /* 캠퍼스 — 회사는 통합됐지만 시스템은 통합 전이라 울산 · 인천이 RAW DATA 를 따로 뽑습니다(2026-10-27 수강생 요청) */
+  var CAMPUSES = ['울산', '인천'];
+  function campusLabel(c) { return c ? c + '캠퍼스' : '구분 없음'; }
+  function normCampus(v) { var s = str(v); if (!s) return ''; for (var i = 0; i < CAMPUSES.length; i++) if (s.indexOf(CAMPUSES[i]) >= 0) return CAMPUSES[i]; return s.replace(/캠퍼스$/, ''); }
   /* 엑셀 붙여넣기에 머리행이 없을 때의 열 순서 = 불량 등록 화면·붙여넣기 양식의 순서 */
   var PASTE_ORDER = ['date', 'supplier', 'partNo', 'partName', 'type', 'problem', 'qty', 'action'];
   function fieldLabel(id) { var f = FIELDS.filter(function (x) { return x.id === id; })[0]; return f ? f.label.replace(/\(.*\)$/, '') : id; }
   function normHead(v) { return str(v).replace(/\(.*?\)|\[.*?\]/g, '').replace(/[\s·.:_\-]/g, '').toLowerCase(); }
-  function matchField(h, taken) {
-    var n = normHead(h), i, f;
-    if (!n) return null;
-    for (i = 0; i < FIELDS.length; i++) { f = FIELDS[i]; if (!taken[f.id] && f.aliases.indexOf(n) >= 0) return f.id; }
-    for (i = 0; i < FIELDS.length; i++) {
-      f = FIELDS[i];
-      if (!taken[f.id] && f.aliases.some(function (a) { return a.length >= 2 && n.indexOf(a) === 0; })) return f.id;
-    }
-    return null;
+  /* 한 줄의 머리 칸 → { 항목id: 열번호 }. ① 이름이 꼭 같은 칸(별칭 순서가 앞인 것부터) ② 이름이 별칭으로 시작하는 칸.
+     줄 전체를 ① 로 먼저 훑으므로, 왼쪽의 「Vendor Code」「문제점 번호」「조치 담당자명」이 오른쪽의 「Vendor Name」「문제점 상세」「조치방안 상세」를 가로채지 않습니다. */
+  function matchRow(row) {
+    var heads = (row || []).map(normHead), map = {}, used = {};
+    FIELDS.forEach(function (f) {
+      var best = -1, bestRank = 1e9;
+      heads.forEach(function (n, c) { if (!n || used[c]) return; var k = f.aliases.indexOf(n); if (k >= 0 && k < bestRank) { bestRank = k; best = c; } });
+      if (best >= 0) { map[f.id] = best; used[best] = 1; }
+    });
+    FIELDS.forEach(function (f) {
+      if (map[f.id] != null) return;
+      for (var c = 0; c < heads.length; c++) {
+        var n = heads[c];
+        if (n && !used[c] && f.aliases.some(function (a) { return a.length >= 2 && n.indexOf(a) === 0; })) { map[f.id] = c; used[c] = 1; return; }
+      }
+    });
+    return map;
   }
   /* 위 15행 안에서 머리행을 찾습니다(제목 줄이 있는 대장 형식도 읽기 위해) */
   function detectColumns(aoa) {
     var best = { headerRow: -1, map: {}, score: 0 };
     for (var r = 0; r < Math.min(15, aoa.length); r++) {
-      var row = aoa[r] || [], map = {}, score = 0;
-      for (var c = 0; c < row.length; c++) {
-        var id = matchField(row[c], map);
-        if (id) { map[id] = c; score++; }
-      }
+      var map = matchRow(aoa[r]), score = Object.keys(map).length;
       if (score > best.score) best = { headerRow: r, map: map, score: score };
     }
     if (best.score < 2) best = { headerRow: -1, map: {}, score: 0 };
@@ -118,6 +131,8 @@
       if (M.qty != null && isFinite(q) && str(cell(row, 'qty')) !== '') rec.qty = q;
       if (str(cell(row, 'type'))) rec.typeIn = str(cell(row, 'type'));
       if (str(cell(row, 'action'))) rec.action = str(cell(row, 'action')).replace(/\s*\n\s*/g, ' ');
+      if (str(cell(row, 'srcNo'))) rec.srcNo = str(cell(row, 'srcNo'));
+      if (normCampus(cell(row, 'campus'))) rec.campus = normCampus(cell(row, 'campus'));
       if (!rec.problem && !rec.supplier && !rec.partNo) { if (row.some(function (v) { return str(v); })) skipped++; continue; }
       // 내용이 비었어도 불량유형 칸이 있으면 그것을 내용으로 씁니다(유형만 적는 대장도 있어서)
       if (!rec.problem && rec.typeIn) rec.problem = rec.typeIn;
@@ -148,8 +163,9 @@
     });
     return best;
   }
-  function recordKey(r) { return [r.date, str(r.supplier).replace(/\s+/g, ''), str(r.partNo).replace(/\s+/g, '').toUpperCase(), str(r.problem).replace(/\s+/g, '')].join('|'); }
-  /* 같은 행(발생일자+협력사+품번+문제점)은 한 번만. 같은 날 같은 불량이 정말 두 건이면 수량 열로 구분해 주세요 */
+  /* 같은 행 = 같은 캠퍼스 · 같은 관리번호 · 발생일자 · 협력사 · 품번 · 문제점. 캠퍼스가 다르면 같은 내용이어도 다른 행입니다(중복 제거는 캠퍼스 안에서만) */
+  function recordKey(r) { return [str(r.campus), str(r.srcNo).replace(/\s+/g, '').toUpperCase(), r.date, str(r.supplier).replace(/\s+/g, ''), str(r.partNo).replace(/\s+/g, '').toUpperCase(), str(r.problem).replace(/\s+/g, '')].join('|'); }
+  /* 같은 행(위 recordKey)은 한 번만. 같은 날 같은 불량이 정말 두 건이면 수량 열로 구분해 주세요 */
   function mergeRecords(old, add, seq) {
     var seen = {}, out = old.slice(), added = 0, dup = 0;
     seq = seq || 0;
@@ -162,6 +178,26 @@
     });
     return { records: out, added: added, dup: dup, seq: seq };
   }
+  /* 캠퍼스 RAW DATA 올리기 — 그 캠퍼스에서 올린 RAW 행(src: 'raw')만 새 파일로 바꾸고, 다른 캠퍼스와 직접 등록한 행은 그대로 둡니다.
+     같은 행(recordKey)이 예전에도 있었으면 그 행에서 고른 불량유형(typeManual)을 이어 받습니다.
+     → { records, added, dup, removed, carried, seq } */
+  function replaceCampus(old, campus, add, seq) {
+    var keep = [], gone = {}, removed = 0, carried = 0;
+    (old || []).forEach(function (r) {
+      if (r.campus === campus && r.src === 'raw') { removed++; if (r.typeManual) gone[recordKey(r)] = r.typeManual; }
+      else keep.push(r);
+    });
+    var tagged = (add || []).map(function (r) { var c = clone(r); c.campus = campus; c.src = 'raw'; var k = recordKey(c); if (gone[k] && !c.typeManual) { c.typeManual = gone[k]; carried++; } return c; });
+    var m = mergeRecords(keep, tagged, seq);
+    return { records: m.records, added: m.added, dup: m.dup, removed: removed, carried: carried, seq: m.seq };
+  }
+  /* 캠퍼스별 건수 — { 울산: n, 인천: m, '': 직접 등록 등 구분 없음 } */
+  function campusCounts(records) {
+    var o = {}; CAMPUSES.forEach(function (c) { o[c] = 0; }); o[''] = 0;
+    (records || []).forEach(function (r) { var c = str(r.campus); o[c] = (o[c] || 0) + 1; });
+    return o;
+  }
+  function campusMatch(r, campus) { return !campus || (campus === '_none' ? !str(r.campus) : r.campus === campus); }
   /* 엑셀에서 복사한 표(탭으로 나뉜 글) → 배열의 배열. 칸 안 줄바꿈은 엑셀이 "…" 로 감싸 줍니다 */
   function splitTsv(text) {
     var s = String(text == null ? '' : text).replace(/\r\n?/g, '\n'), rows = [], row = [], cell = '', i = 0, q = false;
@@ -212,6 +248,7 @@
     if (str(o.qty) !== '') r.qty = Number(o.qty);
     if (str(o.type)) r.typeManual = str(o.type);
     if (str(o.action)) r.action = str(o.action);
+    if (normCampus(o.campus)) r.campus = normCampus(o.campus);
     return r;
   }
 
@@ -222,7 +259,7 @@
   /* actions: [대책, 담당부서, 시작(기준일부터 몇 주 뒤), 기간(주)] — 기본 대책(가정). 현장 표현에 맞게 설정에서 고칩니다 */
   var DEFAULT_TYPES = [
     /* 수강생이 정한 불량유형 8종(2026-10-21) + 도장/외관불량 · 녹/발청(2026-10-27) = 10종. 키워드·기본 대책은 가정 — 설정에서 고칩니다. */
-    { name: '위치/치수', dept: '품질', keywords: ['치수', '공차', '홀 위치', '홀위치', '위치 불량', '위치 틀림', '위치 상이', '피치', '길이', '외경', '내경', '두께', '높이', '편심', '평면도', '동심', '진원', '규격 초과', '규격 미달', '가공', '탭', '나사산', 'burr', '바리'],
+    { name: '위치/치수', dept: '품질', keywords: ['치수', '공차', '홀 위치', '홀위치', '위치 불량', '위치 틀림', '위치 상이', '피치', '길이', '외경', '내경', '두께', '높이', '편심', '평면도', '동심', '진원', '규격 초과', '규격 미달', '측정값', '편차', '가공', '탭', '나사산', 'burr', '바리'],
       actions: [['치수·위치 불량 부위 측정, 공정능력(Cpk) 확인', '품질', 0, 2], ['지그·기준면·공구 마모 점검, 가공 조건 재설정', '생산기술', 1, 2], ['초·중·종물 측정 기록 의무화', '품질', 2, 2], ['도면 공차·기준 위치 적정성 검토', '설계', 2, 2], ['유효성 확인(대책 후 재발 여부 추적)', '품질', 5, 4]] },
     { name: '간섭/정렬', dept: '품질', keywords: ['간섭', '정렬', '틀어짐', '어긋남', '단차', '유격', '센터', '직각', '평행', '비틀림', '닿음', '맞지 않음', '조립 불가', '조립불가', '쏠림', '오조립', '역조립', '방향 반대'],
       actions: [['간섭·정렬 불량 부위와 상대 부품 조사(조립 상태 재현)', '품질', 0, 1], ['조립 지그·위치 결정핀 점검, 정렬 기준 한도견본 제작', '생산기술', 1, 2], ['상대 부품 공차 누적 검토', '설계', 1, 2], ['조립 순서 작업표준서 개정', '생산기술', 2, 2], ['유효성 확인(대책 후 재발 여부 추적)', '품질', 4, 4]] },
@@ -328,7 +365,7 @@
   /* rows 는 enrich() 를 거친 것. opts = { supplier, from, to } */
   function analyze(rows, opts, rules) {
     opts = opts || {}; rules = cleanRules(rules);
-    var sel = rows.filter(function (r) { return (!opts.supplier || r.supplier === opts.supplier) && inRange(r, opts.from, opts.to); });
+    var sel = rows.filter(function (r) { return (!opts.supplier || r.supplier === opts.supplier) && campusMatch(r, opts.campus) && inRange(r, opts.from, opts.to); });
     var b = dateBounds(sel);
     var from = opts.from || b.min, to = opts.to || b.max;
     var total = sel.length;
@@ -366,7 +403,7 @@
       from: from, to: to, rows: sel, total: total,
       qty: sel.reduce(function (s, r) { return s + (typeof r.qty === 'number' ? r.qty : 0); }, 0),
       hasQty: sel.some(function (r) { return typeof r.qty === 'number'; }),
-      byType: byType, suppliers: suppliers, months: months, repeatParts: repeatParts, worst: worst, issues: issues,
+      byType: byType, suppliers: suppliers, months: months, campuses: campusCounts(sel), repeatParts: repeatParts, worst: worst, issues: issues,
       unclassified: sel.filter(function (r) { return r.type === UNCLASSIFIED; }).length
     };
   }
@@ -414,13 +451,13 @@
   /* ── 6. Master Plan 초안 ─────────────────────────────────────
      ① WORST 1·2·3 불량유형마다 사전의 기본 대책(유형마다 1주씩 늦춰 시작해 한꺼번에 몰리지 않게)
      ② 동일품번 2건 이상인 품번마다 「반복 불량 원인 분석·재발 방지」 한 줄
-     진행상태(저장값): open = 미완료(날짜로 예정·진행 중·지연이 정해짐) · done = 완료 · hold = 보류 */
-  var STATUS = { open: '미완료', done: '완료', hold: '보류' };
+     진행상태(저장값): open = 진행중(마감이 지나면 날짜로 미완료) · done = 완료 · hold = 보류 */
+  var STATUS = { open: '진행중', done: '완료', hold: '보류' };
   var idCounter = 0;
   function defaultId() { idCounter++; return 'p' + Date.now().toString(36) + idCounter.toString(36); }
   function makeRow(o, newId) {
     return { id: (newId || defaultId)(), supplier: o.supplier, type: o.type, action: o.action, dept: o.dept || '품질', owner: o.owner || '',
-      planStart: o.planStart || '', planEnd: o.planEnd || '', actStart: '', actEnd: '', progress: o.progress == null ? '' : o.progress, status: 'open', note: o.note || '', source: o.source || 'manual' };
+      planStart: o.planStart || '', planEnd: o.planEnd || '', actStart: '', actEnd: '', status: 'open', note: o.note || '', source: o.source || 'manual' };
   }
   function buildDraft(an, types, opts) {
     var supplier = opts.supplier, base = opts.baseDate, out = [];
@@ -447,36 +484,30 @@
 
   /* ── 7. 간트 칸·추진 집계 ────────────────────────────────────── */
   function rowDates(r) { return [r.planStart, r.planEnd, r.actStart, r.actEnd].filter(function (d) { return /^\d{4}-\d\d-\d\d$/.test(d || ''); }); }
-  /* 진행상태(보이는 값) — 2026-10-27 수강생 요청 「오늘이 개선시작~개선마감 사이면 진행 중」
-     완료: 완료로 둔 활동 · 보류: 보류로 둔 활동
-     지연: 미완료이고 개선마감(계획 완료일)이 오늘보다 앞 — 마감이 지났는데 끝나지 않음
-     진행 중: 미완료이고 개선시작 ≤ 오늘 ≤ 개선마감 (실적 시작일을 적었으면 계획 시작 전이라도 진행 중)
-     예정: 미완료이고 개선시작이 오늘보다 뒤(또는 날짜가 비어 있음) */
-  var PHASE = { done: '완료', doing: '진행 중', late: '지연', planned: '예정', hold: '보류' };
-  var PHASE_ORDER = ['doing', 'late', 'planned', 'done', 'hold'];
+  /* 진행상태(보이는 값) — 4차(2026-10-27) 수강생 요청: 진행중 · 완료 · 미완료 · 보류 네 가지만, 진행률은 쓰지 않음
+     완료  : 완료로 둔 활동(실적 완료일 필요)
+     보류  : 보류로 둔 활동
+     미완료: 완료·보류가 아니고 개선 마감(계획 완료일)이 오늘보다 앞 — 마감이 지났는데 끝나지 않음
+     진행중: 완료·보류가 아니고 마감이 아직 안 지남(개선 시작~마감 사이. 시작 전 활동과 날짜가 빈 활동도 여기에 셉니다)
+     3차의 지연 = 미완료, 진행 중 · 예정 = 진행중 으로 바뀌었습니다(저장값은 그대로라 옮길 것이 없음). */
+  var PHASE = { doing: '진행중', done: '완료', late: '미완료', hold: '보류' };
+  var PHASE_ORDER = ['doing', 'done', 'late', 'hold'];
   function phaseOf(r, today) {
     if (r.status === 'done') return 'done';
     if (r.status === 'hold') return 'hold';
     if (r.planEnd && r.planEnd < today) return 'late';
-    if ((r.planStart && r.planStart <= today) || (r.actStart && r.actStart <= today)) return 'doing';
-    return 'planned';
+    return 'doing';
   }
+  /* 진행중 가운데 개선 시작 전인 활동 — 화면에 「시작 전」으로 작게 덧붙일 때만 씁니다 */
+  function notStarted(r, today) { return phaseOf(r, today) === 'doing' && !r.actStart && !(r.planStart && r.planStart <= today); }
   function isOverdue(r, today) { return phaseOf(r, today) === 'late'; }
-  /* 진행률(%) — 비어 있으면 완료는 100, 나머지는 빈 값 */
-  function progressOf(r) { return r.progress === '' || r.progress == null ? (r.status === 'done' ? 100 : '') : r.progress; }
-  function cleanProgress(v) {
-    if (v == null || str(v) === '') return '';
-    var n = Number(str(v).replace(/%$/, '').trim());
-    if (!isFinite(n)) return null;
-    if (n > 0 && n <= 1 && /\./.test(str(v)) && !/%$/.test(str(v))) n = n * 100; // 엑셀의 백분율 칸(0.6 = 60%)
-    return Math.max(0, Math.min(100, Math.round(n)));
-  }
   function planStats(rows, today) {
-    var s = { total: rows.length, done: 0, open: 0, hold: 0, overdue: 0, doing: 0, late: 0, planned: 0, start: '', end: '', days: 0, rate: 0 };
+    var s = { total: rows.length, done: 0, open: 0, hold: 0, overdue: 0, doing: 0, late: 0, notStarted: 0, start: '', end: '', days: 0, rate: 0 };
     rows.forEach(function (r) {
       s[r.status in STATUS ? r.status : 'open']++;
       var ph = phaseOf(r, today);
-      if (ph === 'doing' || ph === 'late' || ph === 'planned') s[ph]++;
+      if (ph === 'doing' || ph === 'late') s[ph]++;
+      if (notStarted(r, today)) s.notStarted++;
       if (r.planStart && (!s.start || r.planStart < s.start)) s.start = r.planStart;
       if (r.planEnd && (!s.end || r.planEnd > s.end)) s.end = r.planEnd;
     });
@@ -528,7 +559,6 @@
     var o = makeRow({ supplier: str(r.supplier), type: str(r.type), action: str(r.action), dept: str(r.dept), owner: str(r.owner), note: str(r.note), source: r.source === 'template' || r.source === 'ai' || r.source === 'reply' ? r.source : 'manual' }, function () { return str(r.id) || defaultId(); });
     ['planStart', 'planEnd', 'actStart', 'actEnd'].forEach(function (k) { o[k] = parseDate(r[k]); });
     o.status = r.status in STATUS ? r.status : 'open';
-    var pg = cleanProgress(r.progress); o.progress = pg == null ? '' : pg;
     if (str(r.replyAt)) o.replyAt = str(r.replyAt);
     return o;
   }
@@ -539,7 +569,6 @@
     if (r.planStart && r.planEnd && r.planEnd < r.planStart) e.push('계획 완료일이 시작일보다 빠릅니다.');
     if (r.actStart && r.actEnd && r.actEnd < r.actStart) e.push('실적 완료일이 시작일보다 빠릅니다.');
     if (r.status === 'done' && !r.actEnd) e.push('완료로 두려면 실적 완료일을 적어 주세요.');
-    if (r.progress !== '' && r.progress != null && cleanProgress(r.progress) == null) e.push('진행률은 0~100 숫자로 적어 주세요.');
     return e;
   }
 
@@ -710,24 +739,23 @@
     { k: 'planEnd', head: '개선 마감(계획)', heads: ['개선마감', '계획완료', '계획마감', '계획종료', '마감일'], w: 12, edit: true },
     { k: 'actStart', head: '실적 시작', heads: ['실적시작'], w: 11, edit: true },
     { k: 'actEnd', head: '실적 완료', heads: ['실적완료', '완료일'], w: 11, edit: true },
-    { k: 'progress', head: '진행률(%)', heads: ['진행률', '진척률', '진행율'], w: 9, edit: true },
     { k: 'status', head: '진행상태', heads: ['진행상태', '상태', '실적상태'], w: 9, edit: true },
     { k: 'note', head: '비고', heads: ['비고', '메모'], w: 30, edit: true },
     { k: 'base', head: '기준(지우지 마세요)', heads: ['기준'], w: 8 }
   ];
   var PFIELDS = PCOLS.filter(function (c) { return c.edit; });
-  var PHASE_IN = ['완료', '진행 중', '예정', '지연', '보류'];
+  var PHASE_IN = ['진행중', '완료', '미완료', '보류'];
+  var COL_STATUS = PCOLS.map(function (c) { return c.k; }).indexOf('status');
   /* 비교에 쓰는 값 — 내보낼 때·기준 칸·지금 값 모두 이 모양으로 맞춰 비교합니다 */
   function curVal(r, k) {
     if (k === 'status') return r.status in STATUS ? r.status : 'open';
-    if (k === 'progress') { var p = progressOf(r); return p === '' ? '' : Number(p); }
     return r[k] == null ? '' : str(r[k]);
   }
   function baseOf(r) { var o = {}; PFIELDS.forEach(function (c) { o[c.k] = curVal(r, c.k); }); return o; }
   function planSheetRows(rows, t) {
     return rows.map(function (r, n) {
       var b = baseOf(r);
-      return [r.id, n + 1, r.supplier, r.type, r.action, r.dept, r.owner, r.planStart, r.planEnd, r.actStart, r.actEnd, b.progress, PHASE[phaseOf(r, t)], r.note, JSON.stringify(b)];
+      return [r.id, n + 1, r.supplier, r.type, r.action, r.dept, r.owner, r.planStart, r.planEnd, r.actStart, r.actEnd, PHASE[phaseOf(r, t)], r.note, JSON.stringify(b)];
     });
   }
   function reportBook(ctx) {
@@ -737,39 +765,44 @@
       var plan = ctx.plans[s] || { rows: [], confirmed: [] };
       return { s: s, plan: plan, an: analyze(ctx.records, { supplier: s, from: plan.from, to: plan.to }, rules) };
     });
-    var rows = []; per.forEach(function (x) { rows = rows.concat(x.an.rows); });
+    var rows = []; per.forEach(function (x) { rows = rows.concat(x.an.rows.filter(function (r) { return campusMatch(r, ctx.campus); })); });
     rows.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.supplier < b.supplier ? -1 : a.supplier > b.supplier ? 1 : 0); });
 
     // 1. 불량목록 — 불량 등록 화면의 칸 순서
-    var list = [['No', '발생일자', '협력사', '품번', '품명', '불량유형', '내용', '수량', '조치']];
-    rows.forEach(function (r, i) { list.push([i + 1, r.date, r.supplier, r.partNo, r.partName, r.type, r.problem, typeof r.qty === 'number' ? r.qty : '', r.action || '']); });
+    // 캠퍼스 칸(4차) — 울산 · 인천 RAW DATA 를 합쳐도 어디서 온 행인지 보이게. 관리번호 = 각 시스템의 문제점 번호 · QM noti No.
+    var list = [['No', '캠퍼스', '발생일자', '협력사', '품번', '품명', '불량유형', '내용', '수량', '조치', '관리번호']];
+    rows.forEach(function (r, i) { list.push([i + 1, r.campus || '', r.date, r.supplier, r.partNo, r.partName, r.type, r.problem, typeof r.qty === 'number' ? r.qty : '', r.action || '', r.srcNo || '']); });
     sheets[SHEET_LIST] = list;
-    meta[SHEET_LIST] = { head: [0], freeze: { rows: 1 }, filter: 'A1:I' + list.length, widths: [6, 11, 12, 12, 14, 12, 40, 7, 30] };
+    meta[SHEET_LIST] = { head: [0], freeze: { rows: 1 }, filter: 'A1:K' + list.length, widths: [6, 8, 11, 12, 12, 14, 12, 40, 7, 30, 14] };
 
     // 2. MASTER PLAN — 협력사가 고쳐 회신하는 양식
     var all = []; per.forEach(function (x) { (x.plan.rows || []).forEach(function (r) { all.push(r); }); });
     var st = planStats(all, t);
     var mp = [[REPORT_TITLE + ' — ' + (ctx.suppliers.length === 1 ? ctx.suppliers[0] : '전체 ' + ctx.suppliers.length + '곳')],
-      ['기준일 ' + t + ' · 전체 ' + st.total + ' · 진행 중 ' + st.doing + ' · 완료 ' + st.done + ' · 지연 ' + st.late + ' · 예정 ' + st.planned + ' · 보류 ' + st.hold +
+      ['기준일 ' + t + ' · 전체 ' + st.total + ' · 진행중 ' + st.doing + ' · 완료 ' + st.done + ' · 미완료 ' + st.late + ' · 보류 ' + st.hold +
         (ctx.suppliers.length === 1 && all.length ? ' · 계획 상태: ' + planStateText(per[0].plan) : '')],
-      ['노란 머리 칸을 고쳐 회신해 주세요(진행상태: 완료 · 진행 중 · 예정 · 지연 · 보류). 숨긴 ID 칸과 기준 칸은 지우거나 바꾸지 마세요. 새 활동은 표 아래 빈 줄에 ID 없이 적으면 됩니다.'], []];
+      ['노란 머리 칸을 고쳐 회신해 주세요(진행상태: 진행중 · 완료 · 미완료 · 보류 — 완료는 실적 완료일도 함께). 숨긴 ID 칸과 기준 칸은 지우거나 바꾸지 마세요. 새 활동은 표 아래 빈 줄에 ID 없이 적으면 됩니다.'], []];
     var H = mp.length;
     mp.push(PCOLS.map(function (c) { return c.head; }));
     var cells = [];
     PCOLS.forEach(function (c, i) { if (c.edit) cells.push({ r: H, c: i, style: 'edit' }); });
-    planSheetRows(all, t).forEach(function (line, n) { cells.push({ r: mp.length, c: 12, style: phaseOf(all[n], t) }); mp.push(line); });
-    var last = Math.max(mp.length, H + 1);
+    planSheetRows(all, t).forEach(function (line) { mp.push(line); });
+    var last = Math.max(mp.length, H + 1), lastCol = colLetter(PCOLS.length - 1), stCol = colLetter(COL_STATUS);
+    var stRange = stCol + (H + 2) + ':' + stCol + (H + 500);
     sheets[SHEET_PLAN] = mp;
-    meta[SHEET_PLAN] = { title: [0], head: [H], cells: cells, freeze: { rows: H + 1 }, filter: 'A' + (H + 1) + ':' + 'O' + last,
+    /* 진행상태 음영(4차) = 엑셀 「조건부 서식」 — 협력사가 값을 고르면 색이 바로 바뀝니다. 완료 초록 · 진행중 주황 · 미완료 빨강 · 보류 회색 */
+    meta[SHEET_PLAN] = { title: [0], head: [H], cells: cells, freeze: { rows: H + 1 }, filter: 'A' + (H + 1) + ':' + lastCol + last,
       widths: PCOLS.map(function (c) { return c.w; }), hidden: [0, PCOLS.length - 1],
-      lists: [{ sqref: 'M' + (H + 2) + ':M' + (H + 500), items: PHASE_IN }, { sqref: 'F' + (H + 2) + ':F' + (H + 500), items: (ctx.depts || DEFAULT_DEPTS).slice(0, 20), soft: true }] };
+      cf: [{ sqref: stRange, rules: [{ equal: PHASE.done, style: 'done' }, { equal: PHASE.doing, style: 'doing' }, { equal: PHASE.late, style: 'late' }, { equal: PHASE.hold, style: 'hold' }] }],
+      lists: [{ sqref: stRange, items: PHASE_IN }, { sqref: 'F' + (H + 2) + ':F' + (H + 500), items: (ctx.depts || DEFAULT_DEPTS).slice(0, 20), soft: true }] };
     return { sheets: sheets, meta: meta };
   }
   function reportSheets(ctx) { return reportBook(ctx).sheets; }
+  function colLetter(c) { var s = ''; c++; while (c > 0) { var m = (c - 1) % 26; s = String.fromCharCode(65 + m) + s; c = Math.floor((c - 1) / 26); } return s; }
   /* 엑셀 백업 = 불량 목록을 붙여넣기 양식 순서 그대로(다시 「엑셀 복원」·붙여넣기로 읽힘) */
   function backupSheet(records) {
-    var aoa = [PASTE_ORDER.map(fieldLabel)];
-    records.forEach(function (r) { aoa.push([r.date, r.supplier, r.partNo, r.partName, r.typeManual || r.typeIn || '', r.problem, typeof r.qty === 'number' ? r.qty : '', r.action || '']); });
+    var aoa = [PASTE_ORDER.map(fieldLabel).concat([fieldLabel('srcNo'), fieldLabel('campus')])];
+    records.forEach(function (r) { aoa.push([r.date, r.supplier, r.partNo, r.partName, r.typeManual || r.typeIn || '', r.problem, typeof r.qty === 'number' ? r.qty : '', r.action || '', r.srcNo || '', r.campus || '']); });
     return aoa;
   }
 
@@ -806,12 +839,12 @@
   function normField(k, v, types) {
     var s = v == null ? '' : (v instanceof Date ? v : typeof v === 'number' ? v : str(v));
     if (k === 'planStart' || k === 'planEnd' || k === 'actStart' || k === 'actEnd') { if (s === '' ) return { v: '' }; var d = parseDate(s); return d ? { v: d } : { v: '', bad: '날짜를 읽지 못했습니다(' + str(v) + ')' }; }
-    if (k === 'progress') { var p = cleanProgress(s); return p == null ? { v: '', bad: '진행률은 0~100 숫자로(' + str(v) + ')' } : { v: p }; }
+    /* 진행상태 글 → 저장값. 진행중 · 미완료(날짜로 정해짐)와 3차 값 진행 중 · 지연 · 예정은 모두 open */
     if (k === 'status') { var t = str(s).replace(/\s+/g, ''); return { v: /미완료/.test(t) ? 'open' : /완료/.test(t) ? 'done' : /보류/.test(t) ? 'hold' : 'open' }; }
     if (k === 'type') return { v: findTypeName(s, types) || str(s) };
     return { v: str(s).replace(/\r\n?/g, '\n') };
   }
-  function showVal(k, v) { return k === 'status' ? (STATUS[v] || v) : k === 'progress' ? (v === '' ? '' : v + '%') : v; }
+  function showVal(k, v) { return k === 'status' ? (v === 'open' ? '진행중·미완료' : STATUS[v] || v) : v; }
   function fieldLabelOf(k) { var c = PCOLS.filter(function (x) { return x.k === k; })[0]; return c ? c.head.replace(/\(.*\)$/, '') : k; }
   function actionKey(s) { return str(s).replace(/\s+/g, '').toLowerCase(); }
   /* opts = { types, today, knownSuppliers:[이름] } → { items:[…], counts, notInFile:[…], suppliers } */
@@ -852,7 +885,6 @@
       PFIELDS.forEach(function (c) {
         if (!(c.k in vals)) return;
         var f = vals[c.k], cur = curVal(hit.r, c.k), b = base && c.k in base ? base[c.k] : cur;
-        if (c.k === 'progress' && b !== '' && b != null) b = Number(b);
         if (String(f) === String(cur)) return;
         if (String(f) === String(b)) return;                    // 협력사는 안 고침 — 이 도구에서 고친 값 유지
         var ch = { k: c.k, label: fieldLabelOf(c.k), from: cur, to: f, show: [showVal(c.k, cur), showVal(c.k, f)] };
@@ -901,7 +933,7 @@
   function fingerprint(u8) { var h = 0x811c9dc5; for (var i = 0; i < u8.length; i++) { h ^= u8[i]; h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8) + '-' + u8.length; }
 
   /* ── 11. 저장 형식 ─────────────────────────────────────────── */
-  var SCHEMA_VERSION = 3;
+  var SCHEMA_VERSION = 4; // 4 = 캠퍼스(campus · srcNo · src) · 진행률 없음
   /* 1단계(v1) 기본 사전 9종 → 수강생 8종. 사전 이름을 손대지 않은 채 저장된 경우에만 바꿔 줍니다 */
   var V1_TYPES = { '이종 불량': '이종/누락', '용접 균열': '용접불량', '용접 불량': '용접불량', '가공 치수불량': '위치/치수', '도장 불량': '도장/외관불량',
     '외관 불량': '도장/외관불량', '조립·체결 불량': '미조임', '누유·누수': '누유/누수', '녹·부식': '녹/발청' };
@@ -917,7 +949,7 @@
   }
   function emptyDb() {
     return { schemaVersion: SCHEMA_VERSION, records: [], seq: 0, types: defaultTypes(), depts: DEFAULT_DEPTS.slice(), rules: cleanRules({}),
-      plans: {}, aliases: { suppliers: {}, parts: {} }, mask: true, mapping: null, files: [], updates: [], replyBy: '', aiTarget: 'copilot' };
+      plans: {}, aliases: { suppliers: {}, parts: {} }, mask: true, mapping: null, files: [], updates: [], replyBy: '', aiTarget: 'copilot', mail: defaultMail() };
   }
   function cleanType(t) {
     if (!t || typeof t !== 'object' || !str(t.name) || str(t.name) === UNCLASSIFIED) return null;
@@ -933,6 +965,9 @@
       if (str(r.typeManual)) c.typeManual = str(r.typeManual);
       if (str(r.typeIn)) c.typeIn = str(r.typeIn);
       if (str(r.action)) c.action = str(r.action);
+      if (str(r.srcNo)) c.srcNo = str(r.srcNo);
+      if (normCampus(r.campus)) c.campus = normCampus(r.campus);
+      if (r.src === 'raw') c.src = 'raw';
       return c;
     });
     if (typeof o.seq === 'number') db.seq = o.seq;
@@ -977,9 +1012,156 @@
     if (Array.isArray(o.updates)) db.updates = o.updates.filter(function (u) { return u && typeof u === 'object' && str(u.at); }).slice(-200);
     db.replyBy = str(o.replyBy);
     if (o.aiTarget && AI_TARGETS.some(function (t) { return t.id === o.aiTarget; })) db.aiTarget = o.aiTarget;
+    db.mail = cleanMail(o.mail);
     if (o._sample) db._sample = true;
     return db;
   }
+  /* ── 12. 아웃룩 메일 초안(.eml) — 4차(2026-10-27) ─────────────────────
+     브라우저는 아웃룩을 직접 열거나 첨부를 넣을 수 없습니다. 그래서 받는 사람 · 참조 · 제목 · 본문 · MASTER PLAN 엑셀을 담은
+     메일 파일(.eml, RFC 5322 · MIME multipart/mixed)을 만들어 내려받게 합니다. 「X-Unsent: 1」 머리글이 있어 아웃룩이
+     「보낸 메일」이 아니라 고칠 수 있는 새 메일(초안)로 엽니다. 첨부 없이 쓰는 mailto: 링크도 함께 만듭니다.
+     설정 = 기본 수신 1~3 · 참조 1~3 (이름 · EMAIL) + 협력사마다 바꿀 수신 · 참조(선택) + 제목 · 본문(자리표시 {협력사} 등) */
+  var MAIL_SLOTS = 3;
+  var MAIL_VARS = [['협력사', '협력사 이름'], ['마감', '회신 마감일(메일 만들 때 고름)'], ['기준일', '오늘 날짜'], ['과제수', '그 협력사의 개선과제 수'],
+    ['미완료', '마감이 지난 미완료 과제 수'], ['진행중', '진행중 과제 수'], ['파일명', '첨부 엑셀 파일 이름'], ['보내는사람', '설정의 보내는 사람 이름']];
+  var DEFAULT_MAIL = {
+    subject: '[공정불량 개선] {협력사} 개선 MASTER PLAN 회신 요청 ({마감}까지)',
+    body: '{협력사} 품질 담당자님, 안녕하세요.\n\n' +
+      '{기준일} 기준 공정불량 분석 결과와 개선 MASTER PLAN 초안(개선과제 {과제수}건)을 첨부합니다.\n' +
+      '첨부 파일 「{파일명}」의 MASTER PLAN 시트에서 노란 칸(개선대책 · 담당부서 · 일정 · 실적 · 진행상태)을 적어 {마감}까지 회신 부탁드립니다.\n' +
+      '숨긴 ID 칸과 기준 칸은 지우지 말아 주세요. 새 활동은 표 아래 빈 줄에 적으면 됩니다.\n\n감사합니다.\n{보내는사람} 드림'
+  };
+  function cleanPeople(list) {
+    var out = [];
+    for (var i = 0; i < MAIL_SLOTS; i++) { var p = (list || [])[i] || {}; out.push({ name: str(p.name), email: str(p.email) }); }
+    return out;
+  }
+  function emptyPeople() { return cleanPeople([]); }
+  function defaultMail() { return { from: { name: '', email: '' }, to: emptyPeople(), cc: emptyPeople(), subject: DEFAULT_MAIL.subject, body: DEFAULT_MAIL.body, per: {} }; }
+  function cleanMail(o) {
+    var m = defaultMail();
+    if (!o || typeof o !== 'object') return m;
+    if (o.from && typeof o.from === 'object') m.from = { name: str(o.from.name), email: str(o.from.email) };
+    m.to = cleanPeople(o.to); m.cc = cleanPeople(o.cc);
+    if (typeof o.subject === 'string') m.subject = o.subject;
+    if (typeof o.body === 'string') m.body = o.body.replace(/\r\n?/g, '\n');
+    if (o.per && typeof o.per === 'object') Object.keys(o.per).forEach(function (s) {
+      var p = o.per[s]; if (!str(s) || !p || typeof p !== 'object') return;
+      var x = { to: cleanPeople(p.to), cc: cleanPeople(p.cc) };
+      if (filled(x.to).length || filled(x.cc).length) m.per[str(s)] = x;
+    });
+    return m;
+  }
+  function filled(list) { return (list || []).filter(function (p) { return str(p.email); }); }
+  var EMAIL_RE = /^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\]+\.[^\s@<>(),;:"\[\]\\]+$/;
+  function isEmail(s) { return EMAIL_RE.test(str(s)); }
+  /* 그 협력사에 쓸 수신 · 참조 — 협력사 칸에 수신을 하나라도 적었으면 수신은 그것, 참조도 따로(비었으면 기본 참조) */
+  function mailFor(mail, supplier) {
+    mail = mail || defaultMail();
+    var p = mail.per && mail.per[supplier];
+    var to = p && filled(p.to).length ? filled(p.to) : filled(mail.to);
+    var cc = p && filled(p.cc).length ? filled(p.cc) : filled(mail.cc);
+    return { to: to, cc: cc, override: !!p };
+  }
+  function checkMail(mail, supplier) {
+    var r = mailFor(mail, supplier), e = [];
+    if (!r.to.length) e.push('받는 사람 EMAIL 이 없습니다 — 설정 「메일 받는 사람」에 수신 1을 적어 주세요.');
+    r.to.concat(r.cc).forEach(function (p) { if (!isEmail(p.email)) e.push('EMAIL 모양이 아닙니다: ' + p.email); });
+    if (str(mail.from && mail.from.email) && !isEmail(mail.from.email)) e.push('보내는 사람 EMAIL 모양이 아닙니다: ' + mail.from.email);
+    return e;
+  }
+  /* 자리표시 {협력사} 등을 값으로. 모르는 {…} 는 그대로 둡니다 */
+  function fillTemplate(tpl, vars) {
+    return String(tpl == null ? '' : tpl).replace(/\{([^{}\s]+)\}/g, function (m, k) { return Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : m; });
+  }
+  function mailVars(o) {
+    var st = planStats(o.rows || [], o.today);
+    return { '협력사': o.supplier, '마감': o.due || '', '기준일': o.today, '과제수': st.total, '미완료': st.late, '진행중': st.doing, '파일명': o.fileName || '', '보내는사람': str(o.fromName) };
+  }
+  /* UTF-8 바이트 · base64 (node · 브라우저 모두, 외부 라이브러리 없이) */
+  function utf8Bytes(s) {
+    s = String(s); var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) { var d = s.charCodeAt(i + 1); if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; } }
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | c >> 6, 0x80 | c & 63);
+      else if (c < 0x10000) out.push(0xe0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63);
+      else out.push(0xf0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63);
+    }
+    return out;
+  }
+  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function base64(bytes) {
+    var s = '', i, n = bytes.length;
+    for (i = 0; i + 2 < n; i += 3) { var v = bytes[i] << 16 | bytes[i + 1] << 8 | bytes[i + 2]; s += B64[v >> 18 & 63] + B64[v >> 12 & 63] + B64[v >> 6 & 63] + B64[v & 63]; }
+    if (n - i === 1) { var a = bytes[i] << 16; s += B64[a >> 18 & 63] + B64[a >> 12 & 63] + '=='; }
+    else if (n - i === 2) { var b = bytes[i] << 16 | bytes[i + 1] << 8; s += B64[b >> 18 & 63] + B64[b >> 12 & 63] + B64[b >> 6 & 63] + '='; }
+    return s;
+  }
+  function wrap76(s) { var out = []; for (var i = 0; i < s.length; i += 76) out.push(s.slice(i, i + 76)); return out.join('\r\n'); }
+  /* RFC 2047 encoded-word(B) — 글자를 반으로 자르지 않게 글자 단위로 묶고, 한 낱말은 75자 이하 */
+  function encodeWord(s) {
+    s = String(s);
+    if (/^[\x20-\x7e]*$/.test(s)) return s;
+    var words = [], cur = [], chars = Array.from ? Array.from(s) : s.split('');
+    chars.forEach(function (ch) {
+      var b = utf8Bytes(ch);
+      if (Math.ceil((cur.length + b.length) / 3) * 4 > 45) { words.push(cur); cur = []; } // 45 + 12(=?UTF-8?B??=) ≤ 75
+      cur = cur.concat(b);
+    });
+    if (cur.length) words.push(cur);
+    return words.map(function (w) { return '=?UTF-8?B?' + base64(w) + '?='; }).join('\r\n ');
+  }
+  function addrList(list) {
+    return list.map(function (p) {
+      var n = str(p.name), e = str(p.email);
+      if (!n) return e;
+      return (/^[\x20-\x7e]*$/.test(n) ? '"' + n.replace(/(["\\])/g, '\\$1') + '"' : encodeWord(n)) + ' <' + e + '>';
+    }).join(',\r\n ');
+  }
+  function mailDate(d) {
+    var D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    var off = -d.getTimezoneOffset(), sign = off >= 0 ? '+' : '-'; off = Math.abs(off);
+    return D[d.getDay()] + ', ' + p(d.getDate()) + ' ' + M[d.getMonth()] + ' ' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + ' ' + sign + p(Math.floor(off / 60)) + p(off % 60);
+  }
+  /* o = { from:{name,email}?, to:[{name,email}], cc:[…], subject, body, attachments:[{name, type, bytes(Uint8Array)}], date:Date?, boundary? } → 메일 글(CRLF) */
+  function buildEml(o) {
+    var bnd = o.boundary || ('----=_data10-07_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+    var H = [];
+    if (o.from && str(o.from.email)) H.push('From: ' + addrList([o.from]));
+    if (o.to && o.to.length) H.push('To: ' + addrList(o.to));
+    if (o.cc && o.cc.length) H.push('Cc: ' + addrList(o.cc));
+    H.push('Subject: ' + encodeWord(o.subject || ''));
+    H.push('Date: ' + mailDate(o.date || new Date()));
+    H.push('MIME-Version: 1.0');
+    H.push('X-Unsent: 1');
+    H.push('Content-Type: multipart/mixed; boundary="' + bnd + '"');
+    var parts = ['--' + bnd, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', wrap76(base64(utf8Bytes(String(o.body || '').replace(/\r\n?/g, '\n').replace(/\n/g, '\r\n'))))];
+    (o.attachments || []).forEach(function (a) {
+      var fn = encodeURIComponent(a.name).replace(/['()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); });
+      var nm = encodeWord(a.name).replace(/\r\n /g, ' ');
+      parts.push('--' + bnd,
+        'Content-Type: ' + (a.type || 'application/octet-stream') + '; name="' + nm + '"',
+        'Content-Transfer-Encoding: base64',
+        'Content-Disposition: attachment; filename*=UTF-8\'\'' + fn,
+        '', wrap76(base64(a.bytes)));
+    });
+    parts.push('--' + bnd + '--', '');
+    return H.join('\r\n') + '\r\n\r\n' + 'This is a multi-part message in MIME format.\r\n\r\n' + parts.join('\r\n');
+  }
+  /* 첨부 없는 mailto: — 받는 사람 · 참조 · 제목 · 본문만. 아웃룩 등 기본 메일 프로그램이 열립니다(본문이 길면 잘릴 수 있음) */
+  function mailtoUrl(o) {
+    function enc(s) { return encodeURIComponent(s).replace(/%20/g, '%20'); }
+    var q = [];
+    if (o.cc && o.cc.length) q.push('cc=' + o.cc.map(function (p) { return enc(p.email); }).join(','));
+    q.push('subject=' + enc(o.subject || ''));
+    q.push('body=' + enc(String(o.body || '').replace(/\r?\n/g, '\r\n')));
+    return 'mailto:' + (o.to || []).map(function (p) { return enc(p.email); }).join(',') + '?' + q.join('&');
+  }
+  function safeFileName(s) { return str(s).replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 60) || '협력사'; }
+
   function suppliersOf(records) { return uniq(records.map(function (r) { return r.supplier; }).filter(Boolean)).sort(); }
 
   return {
@@ -988,6 +1170,7 @@
     parseDate: parseDate, toDateStr: toDateStr, addDays: addDays, daysBetween: daysBetween, mondayOf: mondayOf, monthOf: monthOf, monthAdd: monthAdd, weekInfo: weekInfo,
     // 읽기
     FIELDS: FIELDS, PASTE_ORDER: PASTE_ORDER, fieldLabel: fieldLabel, detectColumns: detectColumns, parseSheet: parseSheet, pickSheet: pickSheet, recordKey: recordKey, mergeRecords: mergeRecords, normHead: normHead,
+    CAMPUSES: CAMPUSES, campusLabel: campusLabel, normCampus: normCampus, replaceCampus: replaceCampus, campusCounts: campusCounts, campusMatch: campusMatch,
     splitTsv: splitTsv, parsePaste: parsePaste, checkRecordInput: checkRecordInput, recordFromInput: recordFromInput,
     // 분류
     UNCLASSIFIED: UNCLASSIFIED, DEFAULT_DEPTS: DEFAULT_DEPTS, defaultTypes: defaultTypes, classify: classify, typeOf: typeOf, enrich: enrich, typeNames: typeNames, findTypeName: findTypeName,
@@ -995,7 +1178,7 @@
     // 분석
     DEFAULT_RULES: DEFAULT_RULES, cleanRules: cleanRules, analyze: analyze, findIssues: findIssues, issueTitle: issueTitle, issueText: issueText, dateBounds: dateBounds, suppliersOf: suppliersOf,
     // 계획
-    STATUS: STATUS, PHASE: PHASE, PHASE_ORDER: PHASE_ORDER, phaseOf: phaseOf, progressOf: progressOf, cleanProgress: cleanProgress,
+    STATUS: STATUS, PHASE: PHASE, PHASE_ORDER: PHASE_ORDER, phaseOf: phaseOf, notStarted: notStarted, PHASE_IN: PHASE_IN,
     buildDraft: buildDraft, makeRow: makeRow, cleanPlanRow: cleanPlanRow, checkPlanRow: checkPlanRow, planStats: planStats, isOverdue: isOverdue,
     ganttColumns: ganttColumns, span: span, groupSpans: groupSpans,
     confirmPlan: confirmPlan, lastConfirmed: lastConfirmed, planChangedSince: planChangedSince, planStateText: planStateText,
@@ -1005,6 +1188,9 @@
     // Excel 추출·진행사항 업로드·저장
     reportSheets: reportSheets, reportBook: reportBook, backupSheet: backupSheet, REPORT_TITLE: REPORT_TITLE, SHEET_LIST: SHEET_LIST, SHEET_PLAN: SHEET_PLAN, PCOLS: PCOLS, sourceText: sourceText,
     parseProgressSheet: parseProgressSheet, diffProgress: diffProgress, applyProgress: applyProgress, fingerprint: fingerprint,
-    emptyDb: emptyDb, restoreDb: restoreDb, SCHEMA_VERSION: SCHEMA_VERSION
+    emptyDb: emptyDb, restoreDb: restoreDb, SCHEMA_VERSION: SCHEMA_VERSION,
+    // 메일(4차)
+    MAIL_SLOTS: MAIL_SLOTS, MAIL_VARS: MAIL_VARS, DEFAULT_MAIL: DEFAULT_MAIL, defaultMail: defaultMail, cleanMail: cleanMail, mailFor: mailFor, checkMail: checkMail, isEmail: isEmail,
+    fillTemplate: fillTemplate, mailVars: mailVars, buildEml: buildEml, mailtoUrl: mailtoUrl, encodeWord: encodeWord, base64: base64, utf8Bytes: utf8Bytes, safeFileName: safeFileName
   };
 });

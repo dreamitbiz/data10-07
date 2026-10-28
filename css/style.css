@@ -497,3 +497,34 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .a-prog td.stack-cell { min-width: 56px; width: 28%; }
 .a-prog .stack { min-width: 48px; }
 .a-prog .dash-table th, .a-prog .dash-table td { padding-left: 6px; padding-right: 6px; }
+
+/* ── 4차(2026-10-27) — 진행상태 4가지 색: 완료 초록 · 진행중 주황 · 미완료 빨강 · 보류 회색 (Excel 조건부 서식과 같은 색) ── */
+.pill.st-done { background: #e3f4ea; color: #146c3a; border-color: #8cc9a2; }
+.pill.st-doing { background: #fff0e0; color: #8f4700; border-color: #f2c48c; }
+.pill.st-late { background: #fbe9e7; color: #a12b1f; border-color: #e7a59d; }
+.pill.st-hold { background: #eef0f1; color: #4f5b5c; border-color: #c3c9ca; }
+.pill-sub { font-weight: 600; opacity: .85; }
+.lg-done, .stack-done, .g-act.st-done { background: #1f9d55; }
+.lg-doing, .stack-doing, .g-act.st-doing { background: #e8830c; }
+.lg-late, .stack-late, .g-act.st-late { background: #c0392b; }
+.lg-hold, .stack-hold, .g-act.st-hold { background: #7f8c8d; }
+.g-plan.st-done { border-color: #1f9d55; background-color: #bfe6cf; }
+.g-plan.st-doing { border-color: #e8830c; background-color: #fbd9b3; }
+.g-plan.st-late { border-color: #c0392b; background-color: #f3c9c4; }
+.g-plan.st-hold { border-color: #7f8c8d; background-color: #dde1e2; }
+.tone-doing .dk-ico { background: #fff0e0; color: #b85f00; }
+.st-btn.st-hold[aria-checked="true"] { background: #6b7778; border-color: #6b7778; color: #fff; }
+.pt-doing .pt-v { color: #b85f00; } .pt-hold .pt-v { color: #4f5b5c; }
+.pt-doing { border-top-color: #e8830c; } .pt-hold { border-top: 4px solid #7f8c8d; }
+.ptiles { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+/* 캠퍼스 칸 · 메일 */
+.campus-drops { margin-top: 12px; }
+.campus-slot h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.campus-slot .note { display: block; margin-top: 6px; }
+.people { display: flex; flex-direction: column; gap: 6px; }
+.people-row { display: grid; grid-template-columns: 3.5em minmax(0, 1fr) minmax(0, 1.4fr); gap: 6px; align-items: center; }
+.people-row input { min-width: 0; }
+.people-k { font-weight: 700; font-size: .86rem; color: var(--muted); }
+dl.mail-rcp { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0; }
+dl.mail-rcp dt { font-weight: 700; } dl.mail-rcp dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .people-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .people-k { grid-column: 1 / -1; } }
